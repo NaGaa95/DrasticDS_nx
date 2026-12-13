@@ -1063,7 +1063,7 @@ bool replaceLostConnection(const std::shared_ptr<SmbMount>& mount)
 }
 
 // Keeps the shares connected: a dropped connection (found by a request, or by an echo to an idle share every 30 s)
-// is made again at once, then after 5, 10, 20, 40 and 60 s, then left Failed until the user reconnects it.
+// is made again at once, then after 5, 10, 20 and 40 s, then every 60 s: a game playing from it has no other way back.
 // Also closes the connections of unmounted shares.
 void keeperLoop()
 {
@@ -1100,12 +1100,14 @@ void keeperLoop()
 			const auto mount=retry.mount.lock();
 			// Connected again or unmounted meanwhile
 			if(!mount||mountRetired(mount.get())||!mount->lost.load(std::memory_order_acquire)){iterator=retries.erase(iterator);continue;}
-			if(retry.tries>static_cast<int>(std::size(kDelays))||std::chrono::steady_clock::now()<retry.next){++iterator;continue;}
+			if(std::chrono::steady_clock::now()<retry.next){++iterator;continue;}
 			if(s_keeperStop.load(std::memory_order_acquire))return;
 			changed=true;
 			if(replaceLostConnection(mount)){iterator=retries.erase(iterator);continue;}
-			if(retry.tries<static_cast<int>(std::size(kDelays)))retry.next=std::chrono::steady_clock::now()+std::chrono::seconds(kDelays[retry.tries]);
-			++retry.tries;++iterator;
+			const int last=static_cast<int>(std::size(kDelays))-1;
+			retry.next=std::chrono::steady_clock::now()+std::chrono::seconds(kDelays[std::min(retry.tries,last)]);
+			if(retry.tries<last)++retry.tries;
+			++iterator;
 		}
 		mounts.clear();
 		if(changed)notifyStorageChanged();
