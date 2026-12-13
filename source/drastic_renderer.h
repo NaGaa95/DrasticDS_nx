@@ -44,6 +44,8 @@ void drastic_renderer_shutdown(void);
 void drastic_renderer_detach_core(void);
 unsigned drastic_renderer_frame_count(void);
 bool drastic_renderer_lsfg_available(void);
+/* Lossless.dll in sdmc:/config/lsfg, else in Drastic DS's own folder. */
+const char *drastic_renderer_lsfg_dll_path(void);
 bool drastic_renderer_lsfg_enabled(void);
 bool drastic_renderer_lsfg_request_enabled(bool enabled);
 bool drastic_renderer_set_custom_shader(const char *relative_path,

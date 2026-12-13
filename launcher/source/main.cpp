@@ -66,6 +66,8 @@ static const char *LSFG_DIR   = "sdmc:/switch/drastic/lsfg";
 static const char *EMU_HOST_DIR = "sdmc:/switch/drastic/.emu";
 static const char *LSFG_DLL_FILE =
     "sdmc:/switch/drastic/lsfg/Lossless.dll";
+// The folder homebrew with frame generation share: looked in first
+static const char *LSFG_SHARED_DLL_FILE = "sdmc:/config/lsfg/Lossless.dll";
 static const char *CORE_SO_PATH = "/switch/drastic/cores/libdrastic_arm64.so";
 struct KV { std::string k, v; };
 struct Store {
@@ -327,13 +329,21 @@ static bool regularFileExists(const std::string &path) {
   return queryRegularFile(path, exists) && exists;
 }
 
+// A Lossless.dll in Drastic DS's own folder moves to the shared one, unless one is there already.
+static void shareLsfgDll() {
+  if(regularFileExists(LSFG_SHARED_DLL_FILE)||!regularFileExists(LSFG_DLL_FILE))return;
+  mkdir("sdmc:/config",0777);
+  mkdir("sdmc:/config/lsfg",0777);
+  if(rename(LSFG_DLL_FILE,LSFG_SHARED_DLL_FILE)==0)rmdir(LSFG_DIR);
+}
+
 // Checked at most once a second: the settings screens ask every frame.
 static bool lsfgDllInstalled() {
   static bool installed=false;
   static Uint32 checked=0;
   const Uint32 now=SDL_GetTicks();
   if(!checked||now-checked>=1000){
-    installed=regularFileExists(LSFG_DLL_FILE);
+    installed=regularFileExists(LSFG_SHARED_DLL_FILE)||regularFileExists(LSFG_DLL_FILE);
     checked=now?now:1;
   }
   return installed;
@@ -8547,11 +8557,12 @@ int main(int argc, char **argv){
   g_griddbReady=griddb_global_init();
   if(!g_griddbReady&&R_SUCCEEDED(socketInitializeDefault())) g_storageSocketReady=true;
   bootStatus("Library & storage");
-  const char *directories[]={"sdmc:/switch",DATA_DIR,EMU_HOST_DIR,COVERS_DIR,CORES_DIR,GAMECFG_DIR,DEF_GAMEDIR,SYSTEM_DIR,USER_DIR,CACHE_DIR,LSFG_DIR,
+  const char *directories[]={"sdmc:/switch",DATA_DIR,EMU_HOST_DIR,COVERS_DIR,CORES_DIR,GAMECFG_DIR,DEF_GAMEDIR,SYSTEM_DIR,USER_DIR,CACHE_DIR,
                              "sdmc:/switch/drastic/cheats","sdmc:/switch/drastic/scripts",SHADERS_DIR,
                              "sdmc:/switch/drastic/slot2","sdmc:/switch/drastic/microphone",
                              "sdmc:/switch/drastic/user/savestates","sdmc:/switch/drastic/user/backup"};
   for(const char *directory:directories) if(!ensureDirectory(directory)) return startupFailure("Could not create the Drastic DS data directories.");
+  shareLsfgDll();
   bootStatus("Loading game library...");
 
   if(!updateRecoveryOk)

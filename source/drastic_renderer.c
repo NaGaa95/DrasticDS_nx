@@ -4,6 +4,7 @@
 #include "config.h"
 
 #include <string.h>
+#include <sys/stat.h>
 
 /* The implementations intentionally keep independent state.  This small
  * dispatcher is the only public renderer ABI used by the rest of the host. */
@@ -125,6 +126,13 @@ bool drastic_renderer_lsfg_available(void) {
   if (drastic_renderer_is_deko3d()) return drastic_deko_renderer_lsfg_available();
   return drastic_renderer_is_vulkan() &&
          drastic_vk_renderer_lsfg_available();
+}
+
+const char *drastic_renderer_lsfg_dll_path(void) {
+  static const char shared[] = "sdmc:/config/lsfg/Lossless.dll";
+  struct stat info;
+  if (stat(shared, &info) == 0 && S_ISREG(info.st_mode)) return shared;
+  return "sdmc:" DATA_ROOT "/lsfg/Lossless.dll";
 }
 
 bool drastic_renderer_lsfg_enabled(void) {

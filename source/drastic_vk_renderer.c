@@ -226,10 +226,6 @@ static int lsfg_requested(void) {
   return __atomic_load_n(&g_lsfg_enabled_requested, __ATOMIC_ACQUIRE);
 }
 
-static const char *lsfg_dll_path(void) {
-  return DATA_ROOT "/lsfg/Lossless.dll";
-}
-
 static int file_readable(const char *path) {
   if (!path || !path[0]) return 0;
   FILE *file = fopen(path, "rb");
@@ -2222,7 +2218,7 @@ static int lsfg_try_create(void) {
     .extent = g_extent,
     .swapchain_images = g_swap_images,
     .swapchain_image_count = g_image_count,
-    .shader_dll_path = lsfg_dll_path(),
+    .shader_dll_path = drastic_renderer_lsfg_dll_path(),
     .flow_scale = flow_scale,
     .performance_mode = prefs_get_bool("Wrapper/LSFGPerformance", true),
   };
@@ -2245,7 +2241,7 @@ bool drastic_renderer_init(const DrasticRuntimeConfig *config) {
   }
   int lsfg_launch_enabled =
       prefs_get_bool("Wrapper/LSFGEnabled", false) &&
-      file_readable(lsfg_dll_path());
+      file_readable(drastic_renderer_lsfg_dll_path());
   if (lsfg_launch_enabled && !enable_nvk_no_cbuf())
     lsfg_launch_enabled = 0;
   g_lsfg_pipeline_prepared = lsfg_launch_enabled;

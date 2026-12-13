@@ -580,7 +580,7 @@ extern "C" bool drastic_deko_renderer_init(const DrasticRuntimeConfig *config) {
     const unsigned flow = prefs_get_float("Wrapper/LSFGFlowScale", 0.25f) == 0.5f ? 2 : 4;
     g_lsfg = DrasticDekoLsfg::create(g_device, panel_width, panel_height,
         prefs_get_bool("Wrapper/LSFGPerformance", true), flow,
-        "sdmc:" DATA_ROOT "/lsfg/Lossless.dll", "sdmc:" CACHE_DIR "/lsfg-deko3d", error);
+        drastic_renderer_lsfg_dll_path(), "sdmc:" CACHE_DIR "/lsfg-deko3d", error);
     if (!g_lsfg) return fail(error.c_str());
     g_lsfg_requested = true;
   }
