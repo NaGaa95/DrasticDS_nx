@@ -20,6 +20,7 @@
 #include "drastic_compat.h"
 #include "drastic_config.h"
 #include "drastic_frame.h"
+#include "drastic_game_fixes.h"
 #include "drastic_gpu3d.h"
 #include "drastic_jit.h"
 #include "drastic_renderer.h"
@@ -935,7 +936,8 @@ int main(void) {
     fatal_error("Unsupported Drastic ARM64 native framebuffer layout.\n"
                 "r2.6.0.4a build 109 is required.");
   core_patch_begin(&emu_mod);
-  if (!drastic_frame_install(&emu_mod) || !drastic_gpu3d_install(&emu_mod))
+  if (!drastic_frame_install(&emu_mod) || !drastic_game_fixes_install(&emu_mod) ||
+      !drastic_gpu3d_install(&emu_mod))
     fatal_error("Unsupported Drastic ARM64 core function layout.\n"
                 "r2.6.0.4a build 109 is required.");
   drastic_gpu3d_set_scale((unsigned)runtime.gpu3d_scale);
