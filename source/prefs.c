@@ -162,7 +162,6 @@ static void seed_defaults(void) {
   seed("Drastic/CustomClockEnable", "false");
   seed("Drastic/CustomClock", "0");
   seed("Drastic/DisableEdgeMarking", "false");
-  seed("Drastic/Hires3D", "false");
   seed("Drastic/LuaEnabled", "true");
   seed("Drastic/PreloadRoms", "true");
   seed("Drastic/Blend", "false");

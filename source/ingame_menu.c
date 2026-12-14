@@ -2021,10 +2021,6 @@ static void update_emulation(DrasticIngameMenu *menu, u64 pressed) {
     case EMULATION_THREADED_3D: save_bool("Drastic/Threaded3D",
                       !prefs_get_bool("Drastic/Threaded3D", true)); break;
     case EMULATION_GPU_3D: {
-      if (menu->config->core_config & (UINT64_C(1) << 41)) {
-        set_status(menu, "Turn off High-resolution 3D in the launcher first");
-        return;
-      }
       /* 0 is off, and there is no 1. */
       int scale = menu->config->gpu3d_scale + direction;
       if (scale == 1) scale = direction > 0 ? 2 : 0;

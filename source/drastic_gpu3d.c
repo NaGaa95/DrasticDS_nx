@@ -10,7 +10,6 @@ enum {
   MACHINE_BUS = 0x35d9930,
   MACHINE_GPU = 0x36d6ec0,
   MACHINE_CONFIG = 0x8a658,
-  CONFIG_HIRES_3D = 0x4a0,
   CONFIG_NO_EDGE_MARKING = 0x49c,
   CONFIG_THREADED_3D = 0x468,
 
@@ -596,8 +595,7 @@ static void frame_open(uint8_t *gpu) {
   g_core.frame_open(gpu);
   Gpu3dFrame *frame = &g_frames[write_bank()];
   const uint8_t *config = gpu - MACHINE_GPU + MACHINE_CONFIG;
-  const bool enabled = __atomic_load_n(&g_scale, __ATOMIC_RELAXED) > 1 && __atomic_load_n(&g_has_memory, __ATOMIC_ACQUIRE) &&
-                       !read32(config + CONFIG_HIRES_3D);
+  const bool enabled = __atomic_load_n(&g_scale, __ATOMIC_RELAXED) > 1 && __atomic_load_n(&g_has_memory, __ATOMIC_ACQUIRE);
   frame->serial = ++g_serial;
   frame->scene = false;
   frame->layered[0] = frame->layered[1] = false;

@@ -207,6 +207,16 @@ static bool migrateLowLatency(Store &store,const char *renderer,bool addDefault)
   return changed;
 }
 
+// DraStic's own 3D at twice the resolution, which the GPU's 3D replaces.
+static bool migrateHires3D(Store &store) {
+  if(!storeHas(store,"Drastic/Hires3D")) return false;
+  const bool enabled=!strcmp(storeGet(store,"Drastic/Hires3D","false"),"true");
+  if(enabled&&atoi(storeGet(store,"Wrapper/Gpu3DScale","0"))<2) storeSet(store,"Wrapper/Gpu3DScale","2");
+  else if(!enabled&&!storeHas(store,"Wrapper/Gpu3DScale")) storeSet(store,"Wrapper/Gpu3DScale","0");
+  storeRemove(store,"Drastic/Hires3D");
+  return true;
+}
+
 static bool retireDSLogoBackground(Store &store) {
   const char *path=storeGet(store,"Wrapper/Background","");
   if(!strncmp(path,"sdmc:",5))path+=5;
@@ -225,6 +235,7 @@ static bool migrateLauncherSettings(Store &store) {
   changed = normalizeCpuThreads(store) || changed;
   changed = migrateStylusMode(store,true) || changed;
   changed = migrateLowLatency(store,"deko3d",true) || changed;
+  changed = migrateHires3D(store) || changed;
 
   /* The original launcher option was a boolean whose enabled state rendered
      the UI at 90 degrees. Preserve that exact orientation while replacing it
@@ -638,7 +649,6 @@ static const Opt S_graphics[] = {
 };
 static const Opt S_enhance[] = {
   O_CHOICE("GPU 3D resolution",  "Wrapper/Gpu3DScale", C_gpu3d, "0"),
-  O_CHOICE("High-resolution 3D", "Drastic/Hires3D", C_bool, "false"),
   O_CHOICE("Threaded 3D",        "Drastic/Threaded3D", C_bool, "true"),
   O_CHOICE("Disable edge marking","Drastic/DisableEdgeMarking", C_bool, "false"),
   O_CHOICE("16-bit color",       "Drastic/Use16BitColor", C_bool, "false"),
@@ -799,9 +809,7 @@ static const SettingHelpEntry SETTING_HELP[] = {
    "Shows DraStic's on-screen speed and frame-rate indicator while a game is running."},
 
   {"Wrapper/Gpu3DScale", "Visual enhancement",
-   "Draws the 3D graphics with the GPU at a multiple of the Nintendo DS resolution, with every renderer. It is sharper than High-resolution 3D, which it replaces, and lighter on the CPU. 2D graphics keep their resolution. Turn it off if the 3D of a game looks wrong."},
-  {"Drastic/Hires3D", "Visual enhancement",
-   "Renders Nintendo DS 3D graphics at twice their normal resolution. This improves 3D clarity but substantially increases emulation work and does not upscale 2D layers."},
+   "Draws the 3D graphics with the GPU at a multiple of the Nintendo DS resolution, with every renderer. In most games it is also lighter on the CPU. 2D graphics keep their resolution. Turn it off if the 3D of a game looks wrong."},
   {"Drastic/Threaded3D", "Performance / compatibility",
    "Offloads 3D screen-update work to another CPU thread. It can improve performance, but DraStic warns that some games may show graphical glitches, swapped screens, or instability; disable it when troubleshooting."},
   {"Drastic/DisableEdgeMarking", "Compatibility / visual trade-off",
@@ -6816,6 +6824,7 @@ static int perGameMenu(Game &g, SDL_GameController *pad) {
   retireDSLogoBackground(g_game);
   migrateStylusMode(g_game,false);
   migrateLowLatency(g_game,storeGet(g_global,"Wrapper/Renderer","deko3d"),false);
+  migrateHires3D(g_game);
   storeRemove(g_game,"Wrapper/CpuBoost");
   const PageScope page([&]{ drawGameMenu(g,sel); });
   beginScreenFx();
@@ -8028,6 +8037,7 @@ int main(int argc, char **argv){
       Store overrides; storeLoad(overrides,profile.c_str());
       migrateStylusMode(overrides,false);
       migrateLowLatency(overrides,storeGet(g_global,"Wrapper/Renderer","deko3d"),false);
+      migrateHires3D(overrides);
       storeRemove(overrides,"Wrapper/CpuBoost");
       for(const auto &entry:overrides.kv)
         if(runtimeConfigKey(entry.k)&&!runtimeOwnedKey(entry.k))

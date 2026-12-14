@@ -59,15 +59,6 @@ static int read_gpu3d_scale(void) {
   return scale < 2 ? 0 : clamp_int(scale, 2, DRASTIC_GPU3D_SCALE_LIMIT);
 }
 
-/* DraStic's own high-resolution 3D changes the size of its pictures, so it
- * stays as it was at the start. The GPU's 3D takes its place. */
-static bool high_resolution_3d(void) {
-  static int enabled = -1;
-  if (enabled < 0)
-    enabled = prefs_get_bool("Drastic/Hires3D", false) && !read_gpu3d_scale();
-  return enabled;
-}
-
 uint64_t drastic_config_build_core_config(void) {
   const int frameskip = clamp_int(prefs_get_int("Drastic/FrameskipValue", 0), 0, 9);
   const int frameskip_type = clamp_int(prefs_get_int("Drastic/FrameskipType", 0), 0, 3);
@@ -99,7 +90,6 @@ uint64_t drastic_config_build_core_config(void) {
   value |= flag_if(prefs_get_bool("Drastic/FixMainEngineScreen", false), 35);
   value |= flag_if(prefs_get_bool("Drastic/RtcSystemTime", true), 39);
   value |= flag_if(prefs_get_bool("Drastic/DisableEdgeMarking", false), 40);
-  value |= flag_if(high_resolution_3d(), 41);
   value |= flag_if(prefs_get_bool("Drastic/LuaEnabled", true), 42);
   value |= flag_if(prefs_get_bool("Drastic/FrameskipSafe", false), 47);
   value |= flag_if(prefs_get_bool("Drastic/PreloadRoms", true), 48);
