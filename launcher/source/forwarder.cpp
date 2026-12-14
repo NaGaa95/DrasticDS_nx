@@ -25,6 +25,68 @@
 
 std::string g_forwarderSelfPath;
 
+SDL_Surface *forwarder_icon(const std::string &path)
+{
+    constexpr int side = 256, grid = 6;
+    using Surface = std::unique_ptr<SDL_Surface, decltype(&SDL_FreeSurface)>;
+    struct stat info{};
+    if (stat(path.c_str(), &info) != 0 || info.st_size > 32 * 1024 * 1024) return nullptr;
+    const Surface loaded{IMG_Load(path.c_str()), SDL_FreeSurface};
+    if (!loaded || loaded->w < 1 || loaded->h < 1 || loaded->w > 8192 || loaded->h > 8192 ||
+        (u64)loaded->w * loaded->h > 16u * 1024 * 1024) return nullptr;
+    const Surface image{SDL_ConvertSurfaceFormat(loaded.get(), SDL_PIXELFORMAT_RGBA32, 0), SDL_FreeSurface};
+    Surface icon{SDL_CreateRGBSurfaceWithFormat(0, side, side, 24, SDL_PIXELFORMAT_RGB24), SDL_FreeSurface};
+    if (!image || !icon) return nullptr;
+    const int width = image->w, height = image->h;
+    const auto add = [&](int x, int y, double (&sum)[4]) {
+        const u8 *pixel = static_cast<const u8 *>(image->pixels) + (size_t)y * image->pitch + (size_t)x * 4;
+        for (int c = 0; c < 3; c++) sum[c] += pixel[c] * pixel[3];
+        sum[3] += pixel[3];
+    };
+
+    // Average colors, without the transparent pixels.
+    double cells[grid][grid][4]{}, all[4]{};
+    for (int y = 0; y < height; y++)
+        for (int x = 0; x < width; x++) add(x, y, cells[y * grid / height][x * grid / width]);
+    for (const auto &row : cells) for (const auto &cell : row) for (int c = 0; c < 4; c++) all[c] += cell[c];
+    if (all[3] <= 0) return nullptr;
+    const double weight = all[3] / (grid * grid) * .25;
+    for (auto &row : cells) for (auto &cell : row) for (int c = 0; c < 3; c++)
+        cell[c] = (cell[c] + all[c] / all[3] * weight) / (cell[3] + weight);
+
+    // Small pixel art gets pixels of one size.
+    const int longer = std::max(width, height);
+    const bool pixels = longer <= 64, square = std::abs(width - height) * 25 <= longer;
+    const int shownWidth = pixels ? width * (side / longer) : square ? side : std::max(1, width * side / longer);
+    const int shownHeight = pixels ? height * (side / longer) : square ? side : std::max(1, height * side / longer);
+    const int left = (side - shownWidth) / 2, top = (side - shownHeight) / 2;
+    for (int y = 0; y < side; y++) {
+        u8 *output = static_cast<u8 *>(icon->pixels) + (size_t)y * icon->pitch;
+        const double v = std::clamp((y + .5) * grid / side - .5, 0., grid - 1.);
+        const int row = std::min((int)v, grid - 2);
+        for (int x = 0; x < side; x++, output += 3) {
+            const double u = std::clamp((x + .5) * grid / side - .5, 0., grid - 1.);
+            const int column = std::min((int)u, grid - 2);
+            double picture[4]{}, count = 0;
+            const int px = x - left, py = y - top;
+            if (px >= 0 && px < shownWidth && py >= 0 && py < shownHeight) {
+                const int x0 = (int)((s64)px * width / shownWidth), x1 = std::max(x0 + 1, (int)((s64)(px + 1) * width / shownWidth));
+                const int y0 = (int)((s64)py * height / shownHeight), y1 = std::max(y0 + 1, (int)((s64)(py + 1) * height / shownHeight));
+                for (int sy = y0; sy < y1; sy++) for (int sx = x0; sx < x1; sx++) add(sx, sy, picture);
+                count = (double)(x1 - x0) * (y1 - y0) * 255;
+            }
+            for (int c = 0; c < 3; c++) {
+                const double upper = cells[row][column][c] + (cells[row][column + 1][c] - cells[row][column][c]) * (u - column);
+                const double lower = cells[row + 1][column][c] + (cells[row + 1][column + 1][c] - cells[row + 1][column][c]) * (u - column);
+                double value = (upper + (lower - upper) * (v - row)) * .8;
+                if (count > 0) value = picture[c] / count + value * (1 - picture[3] / count);
+                output[c] = (u8)std::clamp(value + .5, 0., 255.);
+            }
+        }
+    }
+    return icon.release();
+}
+
 namespace {
 
 #define FWD_TRY(x) do { const Result _rc_ = (x); if (R_FAILED(_rc_)) return _rc_; } while (0)
@@ -696,14 +758,8 @@ bool readFile(const std::string &path, std::vector<u8> &out)
 
 bool makeNacpIcon(const std::string &src, std::vector<u8> &out)
 {
-    SDL_Surface *img = IMG_Load(src.c_str());
-    if (!img) return false;
-    SDL_Surface *rgb = SDL_CreateRGBSurfaceWithFormat(0, 256, 256, 24, SDL_PIXELFORMAT_RGB24);
-    if (!rgb) { SDL_FreeSurface(img); return false; }
-    SDL_FillRect(rgb, nullptr, 0);
-    SDL_Rect d{0, 0, 256, 256};
-    SDL_BlitScaled(img, nullptr, rgb, &d);
-    SDL_FreeSurface(img);
+    SDL_Surface *rgb = forwarder_icon(src);
+    if (!rgb) return false;
 
     tjhandle tj = tjInitCompress();
     if (!tj) { SDL_FreeSurface(rgb); return false; }

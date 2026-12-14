@@ -3983,7 +3983,7 @@ static std::string runFileBrowser(const std::string &start,BrowserMode mode) {
   };
   ui::List list;
   const PageScope page([&]{
-    const char *title=mode==BrowserMode::Manage?"File manager":mode==BrowserMode::SelectImage?"Select local cover":"Select game folder";
+    const char *title=mode==BrowserMode::Manage?"File manager":mode==BrowserMode::SelectImage?"Select local image":"Select game folder";
     const SDL_FRect panel=drawPageFrame(uiText(title),{},current.empty()?uiText("Locations"):current);
     const auto entry=std::find_if(items.begin(),items.end(),[](const BrowserItem &item){
       return item.kind==BrowserItemKind::Directory||item.kind==BrowserItemKind::File; });
@@ -5503,7 +5503,7 @@ static std::string launcherUpdateStatusText() {
 static void launcherSettingsScreen() {
   static int sel=0;
   const int optionCount=(int)(sizeof(S_launcher)/sizeof(Opt));
-  const int updateRow=optionCount,count=optionCount+1;
+  const int updateRow=optionCount,keyRow=optionCount+1,count=optionCount+2;
   bool changed=false;
   auto applyChange=[&](){
     changed=true;
@@ -5534,11 +5534,14 @@ static void launcherSettingsScreen() {
   ui::List list;
   const auto row=[&](int index){
     if(index<optionCount) return optionRow(S_launcher[index]);
-    ui::Row item; item.label=tr("Check for Updates"); item.value=launcherUpdateStatusText(); item.kind=ui::Row::Opens;
+    ui::Row item; item.kind=ui::Row::Opens;
+    item.label=tr(index==updateRow?"Check for Updates":"SteamGridDB API key");
+    item.value=index==updateRow?launcherUpdateStatusText():
+               tr(storeGet(g_global,"Wrapper/SteamGridDBKey","")[0]?"Configured":"Not configured");
     return item;
   };
   const PageScope page([&]{
-    list.Layout(drawPageFrame(uiText("Launcher")),count,{{0,""},{updateRow,""}},true);
+    list.Layout(drawPageFrame(uiText("Launcher")),count,{{0,""},{updateRow,""},{keyRow,""}},true);
     drawRows(list,sel,row);
   });
   for(;;){
@@ -5550,20 +5553,35 @@ static void launcherSettingsScreen() {
       const bool onOption=sel<optionCount;
       if(input.kind==RowInput::Step&&onOption){ optAdjust(S_launcher[sel],input.value); applyChange(); }
       else if(input.kind==RowInput::Choose){
-        if(!onOption) runUpdateScreen();
+        if(sel==updateRow) runUpdateScreen();
+        else if(sel==keyRow){
+          char key[192];
+          const std::string current=storeGet(g_global,"Wrapper/SteamGridDBKey","");
+          if(promptTextMode(tr("SteamGridDB API key"),current.c_str(),key,sizeof(key),true,true)){
+            storeSet(g_global,"Wrapper/SteamGridDBKey",trim(key).c_str());
+            storeSave(g_global,LAUNCHER_INI);
+          }
+        }
         else { optActivate(S_launcher[sel],list.RowRect(sel)); applyChange(); }
       } else if(input.kind==RowInput::Button&&input.value==BTN_X){
         if(onOption) showOptionHelp("Launcher",S_launcher[sel],"Launcher setting");
+        else if(sel==keyRow) showHelpCard("Launcher","SteamGridDB API key","Online account",
+          "Stores the API key used to search and download game covers and shortcut icons. Select this row again to replace an incorrect key.",nullptr,"Launcher setting");
         else showHelpCard("Launcher","Check for Updates","Launcher updates",
                           "Checks the latest published DrasticDS_nx release, displays its notes, verifies the downloaded NRO, and safely replaces this launcher.",
                           nullptr,"Launcher action");
       } else if(input.kind==RowInput::Button&&input.value==BTN_Y&&onOption&&resetOption(S_launcher[sel])){
         applyChange();
         toastStatic("Setting reset to default");
+      } else if(input.kind==RowInput::Button&&input.value==BTN_Y&&sel==keyRow){
+        storeRemove(g_global,"Wrapper/SteamGridDBKey");storeSave(g_global,LAUNCHER_INI);
+        toastStatic("Setting reset to default");
       }
     }
     g_page();
     if(sel<optionCount) drawPageHints(optionHints(S_launcher[sel]));
+    else if(sel==keyRow&&storeGet(g_global,"Wrapper/SteamGridDBKey","")[0])
+      drawPageHints({{"A","Open"},{"X","Info"},{"Y","Reset"},{"B","Back"}});
     else drawPageHints({{"A","Open"},{"X","Info"},{"B","Back"}});
     drawFadeIn(); presentUi(); waitForNextUiFrame();
   }
@@ -5813,7 +5831,7 @@ static void gameSourcesScreen() {
 
 static void libraryStorageScreen() {
   static int sel=0;
-  enum { FOLDERS,FILES,SHARES,API_KEY,COVERS,ROW_COUNT };
+  enum { FOLDERS,FILES,SHARES,COVERS,ROW_COUNT };
   size_t missing=0;
   const auto countMissing=[&]{
     const auto files=listCoverFiles();
@@ -5826,8 +5844,8 @@ static void libraryStorageScreen() {
   countMissing();
   const SettingsPage open;
   const auto row=[&](int index){
-    static const char *labels[ROW_COUNT]={"Game folders","File manager","SMB network shares","SteamGridDB API key","Download covers"};
-    static const ui::Icon icons[ROW_COUNT]={ui::Icon::Folder,ui::Icon::File,ui::Icon::Network,ui::Icon::Card,ui::Icon::Download};
+    static const char *labels[ROW_COUNT]={"Game folders","File manager","SMB network shares","Download covers"};
+    static const ui::Icon icons[ROW_COUNT]={ui::Icon::Folder,ui::Icon::File,ui::Icon::Network,ui::Icon::Download};
     ui::Row item;
     item.label=tr(labels[index]); item.icon=icons[index]; item.kind=ui::Row::Opens;
     if(index==FOLDERS){
@@ -5838,8 +5856,7 @@ static void libraryStorageScreen() {
       const auto shares=loadSmbSharesFromStore();
       const auto mounted=std::count_if(shares.begin(),shares.end(),[](const auto &share){ return SwitchStorage::IsSmbMounted(share.id); });
       item.value=std::to_string(mounted)+" / "+std::to_string(shares.size())+" "+tr("connected");
-    } else if(index==API_KEY) item.value=tr(storeGet(g_global,"Wrapper/SteamGridDBKey","")[0]?"Configured":"Not configured");
-    else item.value=missing?std::to_string(missing)+" "+tr("missing"):tr("Complete");
+    } else item.value=missing?std::to_string(missing)+" "+tr("missing"):tr("Complete");
     return item;
   };
   ui::List list;
@@ -5857,30 +5874,17 @@ static void libraryStorageScreen() {
         if(sel==FOLDERS) gameSourcesScreen();
         else if(sel==FILES) runFileManager();
         else if(sel==SHARES) networkSharesScreen();
-        else if(sel==API_KEY){
-          char key[192];
-          const std::string current=storeGet(g_global,"Wrapper/SteamGridDBKey","");
-          if(promptTextMode(tr("SteamGridDB API key"),current.c_str(),key,sizeof(key),true,true)){
-            storeSet(g_global,"Wrapper/SteamGridDBKey",trim(key).c_str());
-            storeSave(g_global,LAUNCHER_INI);
-          }
-        } else downloadAllCovers();
+        else downloadAllCovers();
         if(railLeaving()) return;
         countMissing();
-      } else if(input.kind==RowInput::Button&&input.value==BTN_Y&&sel==API_KEY){
-        storeRemove(g_global,"Wrapper/SteamGridDBKey");storeSave(g_global,LAUNCHER_INI);
-        toast(tr("Setting reset to default"));
       } else if(input.kind==RowInput::Button&&input.value==BTN_X){
-        if(sel==API_KEY) showHelpCard("Library & storage","SteamGridDB API key","Online account",
-          "Stores the API key used to search and download game covers and shortcut icons. Select this row again to replace an incorrect key.",nullptr,"Launcher setting");
-        else if(sel==COVERS) showHelpCard("Library & storage","Download covers","Online artwork",
+        if(sel==COVERS) showHelpCard("Library & storage","Download covers","Online artwork",
           "Downloads missing covers and Classic backgrounds from SteamGridDB. Existing local artwork is kept.",nullptr,"Launcher action");
       }
     }
     g_page();
     std::vector<FootItem> hints{{"A","Open"}};
-    if(sel>=API_KEY) hints.push_back({"X","Info"});
-    if(sel==API_KEY&&storeGet(g_global,"Wrapper/SteamGridDBKey","")[0]) hints.push_back({"Y","Reset"});
+    if(sel==COVERS) hints.push_back({"X","Info"});
     hints.push_back({"B","Back"});
     drawPageHints(hints);
     drawFadeIn(); presentUi(); waitForNextUiFrame();
@@ -6595,29 +6599,60 @@ static void downloadAllCovers() {
   toast(message);
 }
 
+// A picture the way the HOME Menu will show it.
+static SDL_Texture *shortcutIconTexture(const std::string &path){
+  SDL_Surface *icon=forwarder_icon(path);
+  SDL_Texture *texture=icon?SDL_CreateTextureFromSurface(g_ren,icon):nullptr;
+  SDL_FreeSurface(icon);
+  return texture;
+}
+
+// The icon in the game's file. Games in archives get the launcher's.
+static std::string gameShortcutIcon(const Game &g){
+  const std::string folder=std::string(DATA_DIR)+"/forwarders",path=folder+"/game-icon.png";
+  std::vector<Uint8> pixels;
+  if(decodeNdsBannerIcon(g.path,pixels)){
+    mkdir(folder.c_str(),0777);
+    SDL_Surface *icon=SDL_CreateRGBSurfaceWithFormatFrom(pixels.data(),32,32,32,32*4,SDL_PIXELFORMAT_RGBA32);
+    const bool saved=icon&&IMG_SavePNG(icon,path.c_str())==0;
+    SDL_FreeSurface(icon);
+    if(saved) return path;
+  }
+  return "romfs:/forwarder-icon.jpg";
+}
+
 static bool pickIcon(Game &g, char *outPath, size_t outSize) {
   std::string base = std::string(DATA_DIR) + "/forwarders", tmp = base + "/iconpick";
   mkdir(base.c_str(),0777); mkdir(tmp.c_str(),0777);
   if(DIR*d=opendir(tmp.c_str())){ struct dirent*e; while((e=readdir(d))) if(e->d_name[0]!='.') remove((tmp+"/"+std::string(e->d_name)).c_str()); closedir(d); }
-  std::vector<std::string> paths; struct stat st;
+  std::vector<std::string> paths{gameShortcutIcon(g)}; struct stat st;
   { std::string cp=existingCoverPath(g); if(stat(cp.c_str(),&st)==0) paths.push_back(cp); }
   std::string key = storeGet(g_global,"Wrapper/SteamGridDBKey","");
   if(!key.empty()){
     int nf=0;
     std::atomic_bool cancel{false};
-    runBusyTask("Fetching icons from SteamGridDB...",g.title,[&]{ nf=griddb_fetch_icons(key,g.title,tmp,14,&cancel); },&cancel);
-    if(cancel.load()) return false;
+    runBusyTask("Fetching icons from SteamGridDB...",g.title,[&]{ nf=griddb_fetch_icons(key,g.title,tmp,12,&cancel); },&cancel);
     for(int i=0;i<nf;i++){ char p[300]; snprintf(p,sizeof(p),"%s/gicon_%d.png",tmp.c_str(),i); paths.push_back(p); }
   }
-  if(paths.empty()){ toastStatic("No icon found - add a SteamGridDB key or download a cover first"); return false; }
-  const int n=(int)paths.size(),cols=std::min(n,g_launcherPortrait?3:5),rows=(n+cols-1)/cols;
+  // The last cell is for a picture from a file.
+  const int files=(int)paths.size(),n=files+1,cols=std::min(n,g_launcherPortrait?3:5),rows=(n+cols-1)/cols;
   const SDL_FRect area{ui::Margin(),ui::TOP+8,SW-ui::Margin()*2,SH-ui::TOP-footerHeight()-30};
   const float gap=24,cell=std::floor(std::max(72.f,std::min({200.f,(area.w-(cols-1)*gap)/cols,(area.h-(rows-1)*gap)/rows})));
   const float x0=area.x+(area.w-cols*cell-(cols-1)*gap)/2,y0=area.y+std::max(0.f,(area.h-rows*cell-(rows-1)*gap)/2);
   std::vector<SDL_FRect> cells;
   for(int i=0;i<n;i++) cells.push_back({x0+i%cols*(cell+gap),y0+i/cols*(cell+gap),cell,cell});
   std::vector<SDL_Texture*> tex(n,nullptr);
-  for(int i=0;i<n;i++) tex[i]=loadScaledTexture(paths[i],(int)cell,(int)cell);
+  for(int i=0;i<files;i++) tex[i]=shortcutIconTexture(paths[i]);
+  const auto browse=[&]{
+    const std::string selected=browseCoverImage(parentFolder(g.path));
+    beginScreenFx();
+    if(selected.empty()) return false;
+    SDL_Surface *icon=forwarder_icon(selected);
+    SDL_FreeSurface(icon);
+    if(!icon){ modalMessageStatic("Choose an icon",{"The selected file is not a supported image."}); return false; }
+    paths.push_back(selected);
+    return true;
+  };
   int sel=0, chosen=-1; bool done=false; beginScreenFx();
   while(!done){
     if(!beginUiFrame()){ done=true; break; }
@@ -6640,18 +6675,22 @@ static bool pickIcon(Game &g, char *outPath, size_t outSize) {
         case BTN_CANCEL:  done=true; break;
       }
     }
+    if(chosen==files&&!browse()){ chosen=-1; done=false; continue; }
     drawPageFrame(uiText("Choose an icon"), g.title);
     for(int i=0;i<n;i++){
       if(i==sel) ui::Ring(cells[i],16);
       ui::Round(cells[i],16,ui::TILE);
-      if(tex[i]) ui::Picture(tex[i],cells[i],16,true);
+      if(i==files){
+        ui::Symbol(ui::Icon::Folder,cells[i].x+cell/2,cells[i].y+cell*.4f,cell*.3f,ui::ORANGE);
+        ui::Line({cells[i].x+8,cells[i].y+cell*.66f,cell-16,26},tr("Local image"),18,ui::INK,0);
+      } else if(tex[i]) ui::Picture(tex[i],cells[i],16,true);
       else ui::Line(cells[i],"?",32,ui::SOFT,0);
     }
-    drawFooterHints({{"A","Use icon"},{"B","Back"}});
+    drawFooterHints({{"A",sel==files?"Open":"Use icon"},{"B","Back"}});
     drawFadeIn(); presentUi(); waitForNextUiFrame();
   }
   for(auto t:tex) if(t) SDL_DestroyTexture(t);
-  if(chosen>=0 && chosen<n){ snprintf(outPath,outSize,"%s",paths[chosen].c_str()); return true; }
+  if(chosen>=0){ snprintf(outPath,outSize,"%s",paths[chosen].c_str()); return true; }
   return false;
 }
 
@@ -6660,13 +6699,13 @@ static void forwarderWizard(Game &g) {
   char author[128]; snprintf(author,sizeof(author),"%s","naga");
   char icon[300]={0};
   { struct stat st; std::string cp=existingCoverPath(g);
-    if(stat(cp.c_str(),&st)==0) snprintf(icon,sizeof(icon),"%s",cp.c_str()); }
+    snprintf(icon,sizeof(icon),"%s",(stat(cp.c_str(),&st)==0?cp:gameShortcutIcon(g)).c_str()); }
   const SDL_FRect iconPanel=artworkPanel(300),content=contentPanel(iconPanel);
   const std::vector<SDL_FRect> rects={iconPanel,{content.x,content.y,content.w,92},{content.x,content.y+104,content.w,92},
                                       {content.x,content.y+216,content.w,84}};
   const int isz=260;
-  SDL_Texture *iconTex = icon[0] ? loadScaledTexture(icon,isz,isz) : nullptr;
-  int sel=icon[0]?3:0; bool done=false; beginScreenFx();
+  SDL_Texture *iconTex=shortcutIconTexture(icon);
+  int sel=3; bool done=false; beginScreenFx();
   const PageScope page([&]{
     drawPageFrame(uiText("Create HOME shortcut"), g.title);
     ui::Panel(rects[0],sel==0);
@@ -6690,7 +6729,6 @@ static void forwarderWizard(Game &g) {
     if(promptText(header,buffer,value,sizeof(value))&&value[0]&&size){ size_t length=std::min(strlen(value),size-1); memcpy(buffer,value,length); buffer[length]=0; }
   };
   auto build=[&](){
-    if(!icon[0]){ toastStatic("Pick an icon first"); return; }
     drawStatus(tr("Creating HOME shortcut"),g.title,-1,tr("Building + installing forwarder..."));
     presentUi();
     appletSetCpuBoostMode(ApmCpuBoostMode_FastLoad);
@@ -6707,7 +6745,7 @@ static void forwarderWizard(Game &g) {
     beginScreenFx();
   };
   auto activate=[&](){
-    if(sel==0){ char p[300]; if(pickIcon(g,p,sizeof(p))){ snprintf(icon,sizeof(icon),"%s",p); if(iconTex)SDL_DestroyTexture(iconTex); iconTex=loadScaledTexture(icon,isz,isz); sel=3; } }
+    if(sel==0){ char p[300]; if(pickIcon(g,p,sizeof(p))){ snprintf(icon,sizeof(icon),"%s",p); if(iconTex)SDL_DestroyTexture(iconTex); iconTex=shortcutIconTexture(icon); sel=3; } }
     else if(sel==1) edit(tr("Shortcut name"), name, sizeof(name));
     else if(sel==2) edit(tr("Author"), author, sizeof(author));
     else build();

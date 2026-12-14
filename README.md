@@ -124,7 +124,8 @@ Classic is the only theme; existing theme selections migrate automatically.
 from SteamGridDB. The Classic background follows the selected game and fades
 between artwork when animations are enabled. Covers remain available as a
 fallback, and embedded DS icons keep their original proportions. Configure
-the API key and download missing artwork under **Settings > Library & storage**.
+the API key under **Settings > Launcher** and download missing artwork under
+**Settings > Library & storage**.
 Use **Settings > Launcher > Launcher rotation** to select 0, 90, 180, or 270
 degrees. The 90 and 270 degree modes reflow the complete SDL launcher for
 vertical/tate use, including the recent-game carousel, artwork picker, and
