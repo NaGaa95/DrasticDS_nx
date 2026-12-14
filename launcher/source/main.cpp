@@ -880,7 +880,7 @@ static const SettingHelpEntry SETTING_HELP[] = {
   {"Wrapper/AnalogDeadzone", "Controller input",
    "Sets how far the left stick must move before it presses a DS direction. Raise it to prevent drift; lower it for faster response."},
   {"Wrapper/StylusMode", "Touch input",
-   "Off disables the controller cursor. Right stick moves a relative cursor, while Motion controls map the calibrated controller angle to an absolute point on the DS touch screen."},
+   "Off disables the controller cursor. Right stick moves a relative cursor, while Motion controls map the calibrated controller angle to an absolute point on the DS touch screen. The right stick doesn't move the cursor while a hotkey uses one of its directions alone."},
   {"Wrapper/AnalogTouchButton", "Touch input",
    "Chooses the controller button that presses the virtual stylus at its current stick or motion-controlled cursor position."},
   {"Wrapper/AnalogStylusSpeed", "Touch input",
@@ -4700,6 +4700,10 @@ static std::string captureButtonCombo(SDL_GameController *pad,const char *label)
   if(!pad) return {};
   constexpr unsigned triggerLeftBit=(unsigned)(sizeof(buttons)/sizeof(*buttons));
   constexpr unsigned triggerRightBit=triggerLeftBit+1;
+  // Right stick, one direction at a time.
+  static const char *directions[]={"RS Up","RS Down","RS Left","RS Right"};
+  constexpr unsigned directionBit=triggerRightBit+1;
+  constexpr Uint32 directionMask=(Uint32)15<<directionBit;
   auto heldMask=[&](){
     Uint32 mask=0;
     SDL_GameControllerUpdate();
@@ -4707,6 +4711,9 @@ static std::string captureButtonCombo(SDL_GameController *pad,const char *label)
       if(SDL_GameControllerGetButton(pad,buttons[i].button)) mask|=(Uint32)1u<<i;
     if(SDL_GameControllerGetAxis(pad,SDL_CONTROLLER_AXIS_TRIGGERLEFT)>16000) mask|=(Uint32)1u<<triggerLeftBit;
     if(SDL_GameControllerGetAxis(pad,SDL_CONTROLLER_AXIS_TRIGGERRIGHT)>16000) mask|=(Uint32)1u<<triggerRightBit;
+    const int x=SDL_GameControllerGetAxis(pad,SDL_CONTROLLER_AXIS_RIGHTX),y=SDL_GameControllerGetAxis(pad,SDL_CONTROLLER_AXIS_RIGHTY);
+    if(std::max(std::abs(x),std::abs(y))>20000)
+      mask|=(Uint32)1u<<(directionBit+(std::abs(x)>std::abs(y)?(x<0?2:3):(y<0?0:1)));
     return mask;
   };
   auto maskText=[&](Uint32 mask){
@@ -4715,6 +4722,7 @@ static std::string captureButtonCombo(SDL_GameController *pad,const char *label)
     for(unsigned i=0;i<sizeof(buttons)/sizeof(*buttons);i++) if(mask&((Uint32)1u<<i)) append(buttons[i].token);
     if(mask&((Uint32)1u<<triggerLeftBit)) append("ZL");
     if(mask&((Uint32)1u<<triggerRightBit)) append("ZR");
+    for(unsigned i=0;i<4;i++) if(mask&((Uint32)1u<<(directionBit+i))) append(directions[i]);
     return value;
   };
 
@@ -4729,7 +4737,7 @@ static std::string captureButtonCombo(SDL_GameController *pad,const char *label)
       if(!held) armed=true;
     } else if(held){
       started=true;
-      captured|=held;
+      captured|=captured&directionMask?held&~directionMask:held;
     } else if(started){
       return maskText(captured);
     }
@@ -4740,7 +4748,7 @@ static std::string captureButtonCombo(SDL_GameController *pad,const char *label)
     const SDL_FRect box=ui::Popup(ui::PopupWidth(760),250);
     ui::Line({box.x+28,box.y+24,box.w-56,44},tr(label),25,ui::INK,0,true,true);
     ui::Line({box.x+28,box.y+78,box.w-56,32},tr(armed?"Hold every button, then release them":"Release the button used to open this screen"),20,ui::SOFT,0,true);
-    const std::string current=maskText(captured|held);
+    const std::string current=maskText(captured?captured:held);
     ui::Line({box.x+28,box.y+126,box.w-56,40},current.empty()?uiText("Waiting..."):current,25,current.empty()?ui::DISABLED:ui::BLUE,0,true);
     char sub[64]; snprintf(sub,sizeof(sub),tr("%ds to cancel"),remain);
     ui::Line({box.x+28,box.y+192,box.w-56,28},sub,18,ui::SOFT,0);

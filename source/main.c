@@ -356,6 +356,8 @@ static const SwitchButton switch_buttons[] = {
   {"StickL",HidNpadButton_StickL},{"StickR",HidNpadButton_StickR},
   {"Up",HidNpadButton_Up},{"Down",HidNpadButton_Down},
   {"Left",HidNpadButton_Left},{"Right",HidNpadButton_Right},
+  {"RS Up",HidNpadButton_StickRUp},{"RS Down",HidNpadButton_StickRDown},
+  {"RS Left",HidNpadButton_StickRLeft},{"RS Right",HidNpadButton_StickRRight},
 };
 
 typedef struct {

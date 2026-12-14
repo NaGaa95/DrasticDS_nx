@@ -73,8 +73,8 @@ and bundled application resources on demand:
 * **L + R + Minus + Up / Down** — change the state slot.
 * **L + R + Minus + A** — reset the emulated DS.
 
-Every runtime hotkey can be rebound to a button combination under
-**Settings > Controller**.
+Every runtime hotkey can be rebound to a button combination, which can include
+a direction of the right stick, under **Settings > Controller**.
 
 ### Microphone input
 

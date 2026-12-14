@@ -17,6 +17,9 @@
 
 #define INPUT_SAMPLE_INTERVAL_NS UINT64_C(1000000)
 #define DS_TOUCH ((int)UINT32_C(0x80000000))
+#define RIGHT_STICK_DIRECTIONS \
+  (HidNpadButton_StickRUp | HidNpadButton_StickRDown | \
+   HidNpadButton_StickRLeft | HidNpadButton_StickRRight)
 
 typedef struct {
   int gameplay_enabled;
@@ -50,6 +53,7 @@ struct DrasticInputSampler {
   int motion_stylus_calibrated;
   int motion_stylus_source;
   float motion_calibration[3][3];
+  int right_stick_hotkeys; /* a hotkey is one of its directions alone */
 };
 
 static float normalized_axis(int value) {
@@ -243,6 +247,19 @@ static void update_motion_stylus(DrasticInputSampler *sampler,
   if (frequency) sampler->stylus_visible_until = now + frequency;
 }
 
+/* One direction at a time, which stays until the stick is let go: a hotkey
+ * must not press the one beside it too. */
+static u64 right_stick_direction(HidAnalogStickState stick, u64 previous) {
+  const int x = abs(stick.x), y = abs(stick.y);
+  const int distance = x > y ? x : y;
+  previous &= RIGHT_STICK_DIRECTIONS;
+  if (previous) return distance > 14000 ? previous : 0;
+  if (distance < 20000) return 0;
+  if (x > y)
+    return stick.x < 0 ? HidNpadButton_StickRLeft : HidNpadButton_StickRRight;
+  return stick.y < 0 ? HidNpadButton_StickRDown : HidNpadButton_StickRUp;
+}
+
 static int combo_held(u64 held, u64 combo) {
   return combo && (held & combo) == combo;
 }
@@ -297,9 +314,11 @@ static void *input_thread_main(void *opaque) {
 
   while (!__atomic_load_n(&sampler->stop, __ATOMIC_ACQUIRE)) {
     padUpdate(&sampler->pad);
-    const u64 held = padGetButtons(&sampler->pad);
     const HidAnalogStickState left = padGetStickPos(&sampler->pad, 0);
     const HidAnalogStickState right = padGetStickPos(&sampler->pad, 1);
+    const u64 held =
+        (padGetButtons(&sampler->pad) & ~(u64)RIGHT_STICK_DIRECTIONS) |
+        right_stick_direction(right, previous_buttons);
     const u32 style_set = padGetStyleSet(&sampler->pad);
     const u32 attributes = padGetAttributes(&sampler->pad);
     const u64 now = armGetSystemTick();
@@ -326,6 +345,8 @@ static void *input_thread_main(void *opaque) {
 
     const int right_active = runtime.gameplay_enabled &&
         runtime.stylus_mode == DRASTIC_STYLUS_STICK &&
+        !sampler->right_stick_hotkeys &&
+        !(held & ~game_held & RIGHT_STICK_DIRECTIONS) &&
         (abs(right.x) > 3500 || abs(right.y) > 3500);
     if (right_active && frequency) {
       u64 elapsed = now - previous_tick;
@@ -381,11 +402,7 @@ static void *input_thread_main(void *opaque) {
 
     const int virtual_touch = runtime.gameplay_enabled &&
         runtime.stylus_mode != DRASTIC_STYLUS_OFF &&
-        sampler->config.analog_touch_button &&
-        (held & sampler->config.analog_touch_button) &&
-        !(runtime.stylus_mode == DRASTIC_STYLUS_MOTION &&
-          combo_held(held, sampler->config.hotkeys[
-              DRASTIC_INPUT_HOTKEY_MOTION_STYLUS_RECENTER]));
+        (game_held & sampler->config.analog_touch_button);
     if (virtual_touch) {
       game_held &= ~sampler->config.analog_touch_button;
       if (frequency) sampler->stylus_visible_until = now + frequency * 3;
@@ -504,6 +521,12 @@ DrasticInputSampler *drastic_input_sampler_create(
   sampler->stylus_x = 128.0f;
   sampler->stylus_y = 96.0f;
   sampler->motion_stylus_source = -1;
+  for (int index = 0; index < DRASTIC_INPUT_HOTKEY_COUNT; index++) {
+    const u64 combo = config->hotkeys[index];
+    if (combo && !(combo & ~(u64)RIGHT_STICK_DIRECTIONS) &&
+        index != DRASTIC_INPUT_HOTKEY_MOTION_STYLUS_RECENTER)
+      sampler->right_stick_hotkeys = 1;
+  }
   mutexInit(&sampler->lock);
   padInitializeDefault(&sampler->pad);
   initialize_motion_sensors(sampler);
