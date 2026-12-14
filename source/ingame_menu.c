@@ -11,6 +11,7 @@
 
 #include "config.h"
 #include "drastic_cheevos.h"
+#include "drastic_gpu3d.h"
 #include "drastic_renderer.h"
 #include "drastic_background.h"
 #include "drastic_background_files.h"
@@ -1110,6 +1111,7 @@ enum EmulationMenuItem {
   EMULATION_SAFE_SKIP,
   EMULATION_FAST_FORWARD,
   EMULATION_THREADED_3D,
+  EMULATION_GPU_3D,
   EMULATION_CHEATS,
   EMULATION_FPS,
   EMULATION_AUTOSAVE,
@@ -1122,12 +1124,15 @@ static void render_emulation(DrasticIngameMenu *menu) {
   static const char *ff_speeds[] = {"50%", "150%", "200%", "300%", "400%", "Unlimited"};
   const int method = clamp_int(prefs_get_int("Drastic/FrameskipType", 0), 0, 3);
   const int speed = clamp_int(prefs_get_int("Drastic/FastForwardSpeed", 2), 0, 5);
-  char frameskip[24], autosave[24];
+  char frameskip[24], autosave[24], gpu3d[24] = "Off";
   snprintf(frameskip, sizeof(frameskip), "%d", prefs_get_int("Drastic/FrameskipValue", 0));
   if (menu->config->autosave_seconds)
     snprintf(autosave, sizeof(autosave), "%d min", menu->config->autosave_seconds / 60);
   else
     snprintf(autosave, sizeof(autosave), "Off");
+
+  if (menu->config->gpu3d_scale)
+    snprintf(gpu3d, sizeof(gpu3d), "%dx", menu->config->gpu3d_scale);
 
   const MenuRow rows[EMULATION_ITEM_COUNT] = {
     [EMULATION_FRAMESKIP] = {.label = "Frames to skip", .type = ROW_ADJUST,
@@ -1140,6 +1145,8 @@ static void render_emulation(DrasticIngameMenu *menu) {
                                  .value = ff_speeds[speed]},
     [EMULATION_THREADED_3D] = {.label = "Threaded 3D", .type = ROW_TOGGLE,
                                .on = prefs_get_bool("Drastic/Threaded3D", true)},
+    [EMULATION_GPU_3D] = {.label = "GPU 3D resolution", .type = ROW_ADJUST,
+                          .value = gpu3d},
     [EMULATION_CHEATS] = {.label = "Enable cheats", .type = ROW_TOGGLE,
                           .on = prefs_get_bool("Drastic/CheatsEnabled", true)},
     [EMULATION_FPS] = {.label = "FPS counter", .type = ROW_TOGGLE,
@@ -2013,6 +2020,21 @@ static void update_emulation(DrasticIngameMenu *menu, u64 pressed) {
     }
     case EMULATION_THREADED_3D: save_bool("Drastic/Threaded3D",
                       !prefs_get_bool("Drastic/Threaded3D", true)); break;
+    case EMULATION_GPU_3D: {
+      if (menu->config->core_config & (UINT64_C(1) << 41)) {
+        set_status(menu, "Turn off High-resolution 3D in the launcher first");
+        return;
+      }
+      /* 0 is off, and there is no 1. */
+      int scale = menu->config->gpu3d_scale + direction;
+      if (scale == 1) scale = direction > 0 ? 2 : 0;
+      if (scale < 0) scale = DRASTIC_GPU3D_SCALE_LIMIT;
+      if (scale > DRASTIC_GPU3D_SCALE_LIMIT) scale = 0;
+      menu->config->gpu3d_scale = scale;
+      save_int("Wrapper/Gpu3DScale", scale);
+      drastic_gpu3d_set_scale((unsigned)scale);
+      break;
+    }
     case EMULATION_CHEATS:
       save_bool("Drastic/CheatsEnabled",
                 !prefs_get_bool("Drastic/CheatsEnabled", true));

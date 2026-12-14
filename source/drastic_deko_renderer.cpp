@@ -3,6 +3,7 @@
 #include "drastic_deko_renderer.h"
 #include "saltynx.h"
 #include "drastic_native_frame.h"
+#include "drastic_gpu3d_deko.h"
 #include "drastic_dksh.h"
 #include "drastic_dfx.h"
 #include "drastic_rotation.h"
@@ -30,6 +31,8 @@ constexpr unsigned kCommandBytes = 512 * 1024, kDrawBytes = 256 * 1024;
 constexpr unsigned kPresenter = DRASTIC_DFX_SHADER_COUNT;
 constexpr unsigned kCpuGpu = DkMemBlockFlags_CpuUncached | DkMemBlockFlags_GpuCached;
 constexpr size_t kCustomBudget = 256u * 1024 * 1024;
+/* Sizes of a screen: 256x192, 512x384, and what the GPU's 3D is drawn at beyond that. */
+constexpr unsigned kSizes = 3;
 constexpr size_t align_up(size_t n, size_t a) { return (n + a - 1) & ~(a - 1); }
 
 struct Image {
@@ -65,7 +68,7 @@ struct Custom {
   DrasticCustomShader spec{};
   Program programs[DRASTIC_CUSTOM_SHADER_MAX_PASSES];
   Image raw[DRASTIC_CUSTOM_SHADER_MAX_TEXTURES];
-  Image targets[2][2][DRASTIC_CUSTOM_SHADER_MAX_TEXTURES];
+  Image targets[2][kSizes][DRASTIC_CUSTOM_SHADER_MAX_TEXTURES];
   ~Custom() {
     for (auto &p : programs) p.destroy();
     for (auto &t : raw) t.destroy();
@@ -91,7 +94,12 @@ DkMemBlock g_core_memory{};
 const void *g_core_allocation{};
 DkFence g_copy_fences[2]{};
 Slot g_slots[kSlots];
-Image g_present[kMaxImages], g_sources[2][2][2], g_work[2][2][3];
+Image g_present[kMaxImages], g_sources[2][2][2], g_work[2][kSizes][3];
+Image g_hires[2];      /* the GPU's pictures, whose memory is the 3D's */
+Image *g_base[2]{};    /* the core's pictures */
+unsigned g_gpu3d_scale{};
+uint32_t g_gpu3d_serial{};
+bool g_gpu3d_ready{};
 Image g_area, g_search, g_overlay[2];
 Image *g_screen[2]{};
 Program g_programs[kPresenter + 1];
@@ -288,7 +296,7 @@ bool draw(Slot &s, Image &out, const DrasticScreenRect &rect, int rotation,
   auto *descriptors = static_cast<DkImageDescriptor *>(dkMemBlockGetCpuAddr(s.descriptors));
   DkResHandle handles[16]{};
   for (unsigned i = 0; i < count; i++) {
-    if (!inputs[i] || !inputs[i]->memory) return fail("Missing native filter input");
+    if (!inputs[i] || !inputs[i]->width) return fail("Missing native filter input");
     const auto view = inputs[i]->view();
     const unsigned index = s.descriptor_count++;
     dkImageDescriptorInitialize(&descriptors[index], &view, false, false);
@@ -307,13 +315,23 @@ DfxParameters dfx_parameters(const Image &input, float width, float height) {
   return {{1.f/input.width, 1.f/input.height, float(input.width), float(input.height)},
           {width, height}, float(g_frames) / 60.f, 0};
 }
+unsigned size_index(unsigned screen) {
+  const unsigned width = g_screen[screen]->width;
+  return width == 256 ? 0 : width == 512 ? 1 : 2;
+}
+/* The images of the third size are made when they are first used. */
+Image *work_image(unsigned screen, unsigned work) {
+  Image &image = g_work[screen][size_index(screen)][work];
+  const unsigned scale = work == 2 ? 2 : 1;
+  if (!image.memory) create_image(image, g_screen[screen]->width * scale, g_screen[screen]->height * scale, DkImageFormat_RGBA8_Unorm);
+  return &image;
+}
 Image *role(unsigned screen, DrasticDfxTextureRole r) {
-  const unsigned resolution = g_screen[screen]->width == 512;
   switch (r) {
     case DRASTIC_DFX_SOURCE: return g_screen[screen];
-    case DRASTIC_DFX_WORK_A: return &g_work[screen][resolution][0];
-    case DRASTIC_DFX_WORK_B: return &g_work[screen][resolution][1];
-    case DRASTIC_DFX_WORK_2X: return &g_work[screen][resolution][2];
+    case DRASTIC_DFX_WORK_A: return work_image(screen, 0);
+    case DRASTIC_DFX_WORK_B: return work_image(screen, 1);
+    case DRASTIC_DFX_WORK_2X: return work_image(screen, 2);
     case DRASTIC_DFX_AREA: return &g_area;
     case DRASTIC_DFX_SEARCH: return &g_search;
   }
@@ -323,7 +341,11 @@ Image *custom_input(unsigned screen, unsigned index) {
   const auto &spec = g_custom->spec.textures[index];
   if (spec.kind == DRASTIC_CUSTOM_TEXTURE_FRAMEBUFFER) return g_screen[screen];
   if (spec.kind == DRASTIC_CUSTOM_TEXTURE_RAW) return &g_custom->raw[index];
-  return &g_custom->targets[screen][g_screen[screen]->width == 512][index];
+  Image &image = g_custom->targets[screen][size_index(screen)][index];
+  if (!image.memory)
+    create_image(image, g_screen[screen]->width * spec.output_scale, g_screen[screen]->height * spec.output_scale,
+                 DkImageFormat_RGBA8_Unorm);
+  return &image;
 }
 bool custom_pass(Slot &s, unsigned screen, unsigned pass_index, Image &out,
                   const DrasticScreenRect &rect, int rotation) {
@@ -343,6 +365,7 @@ bool filter_screen(Slot &s, unsigned screen, const DrasticRuntimeConfig &config)
   if (config.video_filter == DRASTIC_FILTER_CUSTOM && g_custom) {
     for (int i = 0; i + 1 < g_custom->spec.pass_count; i++) {
       auto &out = *custom_input(screen, g_custom->spec.passes[i].output_texture);
+      if (!out.memory) return false;
       target(s, out, true);
       if (!custom_pass(s, screen, i, out, whole(out), 0)) return false;
       dkCmdBufBarrier(s.cmd, DkBarrier_Fragments, DkInvalidateFlags_Image);
@@ -354,6 +377,7 @@ bool filter_screen(Slot &s, unsigned screen, const DrasticRuntimeConfig &config)
   for (unsigned i = 0; i < chain.pass_count; i++) {
     const auto &pass = chain.passes[i];
     Image &out = *role(screen, pass.output);
+    if (!out.memory) return false;
     Image *inputs[3]{}; unsigned filtering[3]{};
     for (unsigned n = 0; n < pass.input_count; n++) {
       inputs[n] = role(screen, pass.inputs[n].texture);
@@ -468,21 +492,56 @@ bool upload_core(Slot &s, DrasticNativeFrame &frame, unsigned &uploaded) {
     return fail("The core framebuffer allocation changed unexpectedly");
   for (unsigned screen = 0; screen < 2; screen++) {
     auto &image = g_sources[screen][frame.width[screen] == 512][frame.bytes_per_pixel == 4];
-    if (image.valid && g_screen[screen] == &image && !(frame.dirty & (1u << screen))) continue;
+    if (image.valid && g_base[screen] == &image && !(frame.dirty & (1u << screen))) continue;
     const size_t offset = frame.bank * DRASTIC_NATIVE_BANK_BYTES + screen * DRASTIC_NATIVE_SCREEN_BYTES;
     const size_t bytes = size_t(frame.width[screen]) * frame.height[screen] * frame.bytes_per_pixel;
     if (dkMemBlockFlushCpuCache(g_core_memory, offset, bytes) != DkResult_Success)
       return fail("Could not flush the native framebuffer CPU cache");
     copy_image(s.cmd, image, dkMemBlockGetGpuAddr(g_core_memory) + offset,
                 frame.width[screen] * frame.bytes_per_pixel);
-    if (g_lsfg && g_screen[screen] != &image) g_lsfg->reset();
-    g_screen[screen] = &image;
+    if (g_lsfg && g_base[screen] != &image) g_lsfg->reset();
+    g_base[screen] = g_screen[screen] = &image;
     g_filter_valid[screen] = false;
     uploaded |= 1u << screen;
   }
-  if (uploaded) {
-    dkCmdBufBarrier(s.cmd, DkBarrier_Full, DkInvalidateFlags_Image);
-    dkCmdBufSignalFence(s.cmd, &g_copy_fences[frame.bank], true);
+  if (uploaded) dkCmdBufBarrier(s.cmd, DkBarrier_Full, DkInvalidateFlags_Image);
+  return true;
+}
+/* Puts the 3D into the pictures that were just uploaded. Returns whether the
+ * commands read the frame's memory. */
+bool draw_gpu3d(Slot &s, const DrasticNativeFrame &core) {
+  const unsigned scale = drastic_gpu3d_scale();
+  if (scale > 1 && !g_gpu3d_ready) {
+    g_gpu3d_ready = drastic_gpu3d_deko_init(g_device);
+    if (!g_gpu3d_ready) {
+      std::printf("Deko3D: the 3D's resources could not be created\n");
+      drastic_gpu3d_set_scale(0);
+    }
+    return false; /* the next frames are made for it */
+  }
+  const Gpu3dFrame *frame = scale > 1 ? drastic_gpu3d_completed(core.bank) : nullptr;
+  if (!frame || frame->serial == g_gpu3d_serial) return false;
+  if (g_gpu3d_scale != scale) {
+    idle();
+    for (unsigned screen = 0; screen < 2; screen++) {
+      for (auto &image : g_work[screen][kSizes - 1]) image.destroy();
+      if (g_custom) for (auto &image : g_custom->targets[screen][kSizes - 1]) image.destroy();
+      if (g_screen[screen] == &g_hires[screen]) g_screen[screen] = g_base[screen];
+    }
+    g_gpu3d_scale = scale;
+  }
+  g_gpu3d_serial = frame->serial;
+  const DkImageView base[2] = {g_base[0]->view(), g_base[1]->view()};
+  const DkImage *screens[2];
+  if (!drastic_gpu3d_deko_draw(s.cmd, g_frames % kSlots, frame, base, scale, screens)) return true;
+  for (unsigned screen = 0; screen < 2; screen++) {
+    if (!screens[screen]) continue;
+    auto &image = g_hires[screen];
+    image.image = *screens[screen];
+    image.width = GPU3D_WIDTH * scale; image.height = GPU3D_LINES * scale;
+    image.valid = image.opaque = true;
+    g_screen[screen] = &image;
+    g_filter_valid[screen] = false;
   }
   return true;
 }
@@ -605,7 +664,7 @@ extern "C" void drastic_deko_renderer_present(const DrasticRuntimeConfig *config
   }
   /* DMA writes must wait for the previous frame's texture reads. */
   dkCmdBufBarrier(s.cmd, DkBarrier_Full, DkInvalidateFlags_L2Cache);
-  DrasticNativeFrame frame{}; bool locked = false; unsigned uploaded = 0;
+  DrasticNativeFrame frame{}; bool locked = false, leased = false; unsigned uploaded = 0;
   if (consume_core_frame) {
     /* Acquire can wait for scanout. Select the latest bank only after it
      * returns; never retain a captured source frame through that wait. */
@@ -616,6 +675,8 @@ extern "C" void drastic_deko_renderer_present(const DrasticRuntimeConfig *config
       if (!g_error[0]) fail("Could not acquire the completed core screens");
       require_healthy_renderer(); return;
     }
+    leased = draw_gpu3d(s, frame) || uploaded;
+    if (leased) dkCmdBufSignalFence(s.cmd, &g_copy_fences[frame.bank], true);
   }
   state(s);
   bool ok = update_overlay(s, overlay);
@@ -661,8 +722,8 @@ extern "C" void drastic_deko_renderer_present(const DrasticRuntimeConfig *config
    * this list. Publishing only a submitted fence keeps the producer safe. */
   dkCmdBufBarrier(s.cmd, DkBarrier_Full, 0);
   submit(s);
-  if (locked) drastic_native_frame_unlock(uploaded ? &g_copy_fences[frame.bank] : nullptr,
-                                          uploaded ? wait_core_copy : nullptr, uploaded);
+  if (locked) drastic_native_frame_unlock(leased ? &g_copy_fences[frame.bank] : nullptr,
+                                          leased ? wait_core_copy : nullptr, uploaded);
   dkQueuePresentImage(g_queue, g_swapchain, image_index);
   if (!ok) g_failed = true;
   require_healthy_renderer();
@@ -783,11 +844,14 @@ extern "C" void drastic_deko_renderer_shutdown() {
   for (auto &screen : g_work) for (auto &res : screen) for (auto &t : res) t.destroy();
   for (auto &t : g_overlay) t.destroy();
   g_area.destroy(); g_search.destroy();
+  if (g_gpu3d_ready) drastic_gpu3d_deko_shutdown();
+  g_gpu3d_ready = false; g_gpu3d_scale = 0; g_gpu3d_serial = 0;
+  for (auto &image : g_hires) image = {};
   if (g_queue) dkQueueDestroy(g_queue);
   if (g_device) dkDeviceDestroy(g_device);
   g_queue = nullptr; g_device = nullptr;
   g_image_count = 0;
-  g_screen[0] = g_screen[1] = nullptr;
+  g_screen[0] = g_screen[1] = g_base[0] = g_base[1] = nullptr;
   g_overlay_generation = UINT64_MAX;
   g_filter_valid[0] = g_filter_valid[1] = false; g_filter = -1;
 }

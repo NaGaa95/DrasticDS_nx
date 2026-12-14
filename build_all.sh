@@ -147,6 +147,8 @@ echo "==== Drastic Android post-FX programs ===="
   --source "$DFX_SOURCE" --output "$DFX_STAGE" --glslang "$GLSLANG"
 "$PYTHON3" "$APP/tools/build_deko3d.py" \
   --source "$DFX_SOURCE" --output "$DFX_STAGE" --uam "$UAM"
+"$PYTHON3" "$APP/tools/build_gpu3d.py" \
+  --output "$DFX_STAGE/include/gpu3d_shaders.h" --glslang "$GLSLANG" --uam "$UAM"
 dfx_args=(DFX_GENERATED="$DFX_STAGE")
 
 DEPS_BUILD="$BUILD_CACHE/storage"

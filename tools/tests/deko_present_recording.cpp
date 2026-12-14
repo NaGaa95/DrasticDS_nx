@@ -24,6 +24,8 @@ bool pref_low{}, pref_fg{}, initializing{};
 unsigned acquired_serial{}, captured_serial{}, presented{}, allocated_blocks{}, scanline_draws{};
 unsigned next_kind{}, next_id=1;
 unsigned source_scale=1, saltynx_frames{}, saltynx_width{}, saltynx_height{};
+unsigned gpu3d_scale{}, shown_scale=1, gpu3d_draws{};
+bool gpu3d_ready{}, lease_needed{};
 int expected_rotation{};
 alignas(4096) uint8_t core_pool[DRASTIC_NATIVE_POOL_BYTES];
 std::vector<DkCmdBuf> commands;
@@ -38,7 +40,7 @@ extern "C" {
 void saltynx_set_resolution(uint32_t width,uint32_t height) { saltynx_width=width; saltynx_height=height; }
 void saltynx_frame(uint8_t api) {
   check(api==1,"SaltyNX graphics API");
-  check(saltynx_width==256*source_scale&&saltynx_height==192*source_scale,"SaltyNX source resolution");
+  check(saltynx_width==256*shown_scale&&saltynx_height==192*shown_scale,"SaltyNX source resolution");
   ++saltynx_frames;
 }
 int panel_width=1280,panel_height=720,screen_width=1280,screen_height=720;
@@ -48,6 +50,7 @@ bool prefs_get_bool(const char *key,bool fallback) {
   return fallback;
 }
 float prefs_get_float(const char *,float fallback) { return fallback; }
+const char *drastic_renderer_lsfg_dll_path() { return ""; }
 void fatal_error_set_graphics_active(int) {}
 void fatal_error(const char *fmt,...) {
   char message[1024]; va_list args; va_start(args,fmt); std::vsnprintf(message,sizeof(message),fmt,args); va_end(args);
@@ -55,16 +58,37 @@ void fatal_error(const char *fmt,...) {
 }
 bool drastic_native_frame_lock(DrasticNativeFrame *frame) {
   if(!initializing) check(acquired_serial>captured_serial,"captured core before image acquisition");
-  captured_serial=acquired_serial;
+  captured_serial=acquired_serial; shown_scale=source_scale; lease_needed=false;
   *frame={}; frame->allocation=core_pool; frame->bank=acquired_serial%2;
   frame->dirty=3; frame->bytes_per_pixel=4;
   for(unsigned i=0;i<2;++i) { frame->width[i]=256*source_scale; frame->height[i]=192*source_scale; frame->pixels[i]=core_pool+frame->bank*DRASTIC_NATIVE_BANK_BYTES+i*DRASTIC_NATIVE_SCREEN_BYTES; }
   return true;
 }
 void drastic_native_frame_unlock(void *lease,DrasticNativeFrameWait,unsigned uploaded) {
-  if(uploaded) check(lease&&get<Fence>(static_cast<DkFence *>(lease)).submitted,"published unsubmitted DMA fence");
+  if(uploaded||lease_needed) check(lease&&get<Fence>(static_cast<DkFence *>(lease)).submitted,"published unsubmitted DMA fence");
 }
 void drastic_native_frame_detach() {}
+unsigned drastic_gpu3d_scale() { return gpu3d_scale; }
+void drastic_gpu3d_set_scale(unsigned scale) { gpu3d_scale=scale; }
+const Gpu3dFrame *drastic_gpu3d_completed(unsigned bank) {
+  static Gpu3dFrame frames[2]; frames[bank].serial=captured_serial; return &frames[bank];
+}
+extern "C++" {
+bool drastic_gpu3d_deko_init(DkDevice) { check(!gpu3d_ready,"3D created twice"); return gpu3d_ready=true; }
+void drastic_gpu3d_deko_shutdown() { check(gpu3d_ready,"3D destroyed twice"); gpu3d_ready=false; }
+bool drastic_gpu3d_deko_draw(DkCmdBuf c,unsigned,const Gpu3dFrame *f,const DkImageView base[2],unsigned scale,const DkImage *screens[2]) {
+  static unsigned last{},last_serial{}; static DkImage images[2];
+  check(gpu3d_ready&&scale==gpu3d_scale&&!c->target,"3D drawn out of order");
+  check(f->serial!=last_serial,"3D frame drawn twice"); last_serial=f->serial;
+  if(last!=scale) for(auto *other:commands) check(other==c||!other->pending,"3D resized while the GPU used it");
+  last=scale;
+  for(unsigned i=0;i<2;++i) {
+    check(base[i].pImage&&get<Meta>(base[i].pImage).width==256*source_scale,"3D without the core's pictures");
+    put(&images[i],Meta{256*scale,192*scale,0,0,next_id++,0}); screens[i]=&images[i];
+  }
+  shown_scale=scale; lease_needed=true; ++gpu3d_draws; return true;
+}
+}
 bool drastic_config_map_stylus(const DrasticRuntimeConfig *,int,int,float *x,float *y) { *x=100; *y=100; return true; }
 void drastic_custom_shader_destroy(DrasticCustomShader *) {}
 bool drastic_custom_shader_load(const char *,unsigned,DrasticCustomShader *,char *,size_t) { return false; }
@@ -131,7 +155,7 @@ void dkCmdBufDraw(DkCmdBuf c,DkPrimitive,uint32_t count,uint32_t,uint32_t,uint32
   if(c->blend) { ++c->ui; return; }
   DrawParameters p; std::memcpy(&p,c->parameters,sizeof(p));
   if(p.effect==3&&p.mode==2) {
-    check(p.texture_size[0]==256*source_scale&&p.texture_size[1]==192*source_scale,"scanline source dimensions");
+    check(p.texture_size[0]==256*shown_scale&&p.texture_size[1]==192*shown_scale,"scanline source dimensions");
     check(p.target_size[0]==(expected_rotation&1?450:600)&&
           p.target_size[1]==(expected_rotation&1?600:450),"scanline target rotation"); ++scanline_draws;
   }
@@ -199,6 +223,24 @@ int main() {
       drastic_deko_renderer_shutdown(); check(allocated_blocks==0&&commands.empty(),"native resource leak");
     }
     check(scanline_draws==512,"scanline path did not run in all rotations/resolutions");
-    std::cout<<"Native presentation passed: 8 queue/LSFG/output configurations, "<<presented<<" presents; late capture, VI ownership, scanline, overlays and resource reuse\n";
+    // Screens finished by the GPU's 3D: filters in their size, resizing, and back to the core's.
+    pref_low=true; pref_fg=false; source_scale=shown_scale=1; next_kind=0;
+    DrasticRuntimeConfig config{}; config.screen_count=2; config.stylus_visible=true;
+    config.screens[0]={20,20,600,450,0,0}; config.screens[1]={640,20,600,450,1,1};
+    DrasticOverlayFrame overlay{overlay_pixels.data(),1280,720,1,true}; expected_rotation=0;
+    gpu3d_scale=3;
+    initializing=true; check(drastic_deko_renderer_init(&config),drastic_deko_renderer_last_error()); initializing=false;
+    for(unsigned scale:{3u,2u,6u,0u,4u}) {
+      gpu3d_scale=scale;
+      for(const auto filter:{DRASTIC_FILTER_SMAA,DRASTIC_FILTER_HQ2X,DRASTIC_FILTER_FXAA,DRASTIC_FILTER_SCANLINE,DRASTIC_FILTER_NEAREST}) {
+        config.video_filter=filter;
+        for(unsigned i=0;i<3;++i) drastic_deko_renderer_present(&config,nullptr,nullptr,nullptr,&overlay,true);
+        drastic_deko_renderer_present(&config,nullptr,nullptr,nullptr,&overlay,false);
+      }
+    }
+    drastic_deko_renderer_shutdown(); gpu3d_scale=0;
+    check(gpu3d_draws==4*15-1&&!gpu3d_ready,"3D frames were not all drawn");
+    check(allocated_blocks==0&&commands.empty(),"native resource leak with the GPU's 3D");
+    std::cout<<"Native presentation passed: 8 queue/LSFG/output configurations, "<<presented<<" presents; late capture, VI ownership, scanline, overlays, resource reuse and GPU 3D screens\n";
   } catch(const std::exception &e) { std::cerr<<e.what()<<'\n'; return 1; }
 }

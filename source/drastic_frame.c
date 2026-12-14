@@ -5,6 +5,7 @@
 
 #include "core_patch.h"
 #include "drastic_cheevos.h"
+#include "drastic_gpu3d.h"
 
 /* r2.6.0.4a build 109. */
 enum {
@@ -22,6 +23,7 @@ enum {
 
 static void (*g_poll_input)(uint8_t *input);
 static int (*g_save_state)(uint32_t slot);
+static uint32_t g_autosave; /* 1 + the slot */
 
 static const void *read_pointer(const uint8_t *at) {
   const void *pointer;
@@ -30,9 +32,8 @@ static const void *read_pointer(const uint8_t *at) {
 }
 
 static int autosave(uint32_t slot) {
-  const int result = g_save_state(slot);
-  drastic_cheevos_state_saved((int)slot);
-  return result;
+  g_autosave = slot + 1;
+  return 0;
 }
 
 static void frame(uint8_t *input) {
@@ -40,6 +41,12 @@ static void frame(uint8_t *input) {
   drastic_cheevos_set_memory(read_pointer(bus + BUS_MAIN_RAM), read_pointer(bus + BUS_DTCM));
   drastic_cheevos_frame();
   g_poll_input(input);
+  if (g_autosave && drastic_gpu3d_picture_complete()) {
+    const uint32_t slot = g_autosave - 1;
+    g_autosave = 0;
+    g_save_state(slot);
+    drastic_cheevos_state_saved((int)slot);
+  }
 }
 
 bool drastic_frame_install(so_module *module) {

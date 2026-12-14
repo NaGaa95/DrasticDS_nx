@@ -48,6 +48,23 @@ static uint32_t bgra_pixel(uint8_t red, uint8_t green, uint8_t blue) {
          ((uint32_t)green << 8) | blue;
 }
 
+void drastic_vk_capture_pixels(uint32_t *output, const void *pixels,
+                               size_t count, unsigned bytes_per_pixel) {
+  if (bytes_per_pixel == 4) {
+    const uint8_t *input = (const uint8_t *)pixels;
+    for (size_t index = 0; index < count; index++, input += 4)
+      output[index] = bgra_pixel(input[0], input[1], input[2]);
+    return;
+  }
+  const uint16_t *input = (const uint16_t *)pixels;
+  for (size_t index = 0; index < count; index++) {
+    const uint16_t value = input[index];
+    output[index] = bgra_pixel(expand_5(value >> 11),
+                               expand_6((value >> 5) & 0x3f),
+                               expand_5(value & 0x1f));
+  }
+}
+
 void drastic_vk_capture_gl_tex_sub_image_2d(
     GLenum target, GLint level, GLint xoffset, GLint yoffset,
     GLsizei width, GLsizei height, GLenum format, GLenum type,
@@ -66,22 +83,9 @@ void drastic_vk_capture_gl_tex_sub_image_2d(
   else
     return;
 
-  uint32_t *output = g_capture.screens[screen];
   const size_t count = (size_t)width * (size_t)height;
-  if (format == GL_RGBA && type == GL_UNSIGNED_BYTE) {
-    const uint8_t *input = (const uint8_t *)pixels;
-    for (size_t index = 0; index < count; index++, input += 4)
-      output[index] = bgra_pixel(input[0], input[1], input[2]);
-    return;
-  }
-
-  const uint16_t *input = (const uint16_t *)pixels;
-  if (format == GL_RGB && type == GL_UNSIGNED_SHORT_5_6_5) {
-    for (size_t index = 0; index < count; index++) {
-      const uint16_t value = input[index];
-      output[index] = bgra_pixel(expand_5(value >> 11),
-                                 expand_6((value >> 5) & 0x3f),
-                                 expand_5(value & 0x1f));
-    }
-  }
+  if (format == GL_RGBA && type == GL_UNSIGNED_BYTE)
+    drastic_vk_capture_pixels(g_capture.screens[screen], pixels, count, 4);
+  else if (format == GL_RGB && type == GL_UNSIGNED_SHORT_5_6_5)
+    drastic_vk_capture_pixels(g_capture.screens[screen], pixels, count, 2);
 }

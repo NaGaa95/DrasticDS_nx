@@ -9,6 +9,8 @@
 #include "config.h"
 #include "saltynx.h"
 #include "drastic_custom_shader.h"
+#include "drastic_gpu3d_gl.h"
+#include "drastic_native_frame.h"
 #include "drastic_dfx.h"
 #include "drastic_dfx_gl_generated.h"
 
@@ -62,6 +64,7 @@ typedef struct {
   DrasticCustomShader shader;
   GlProgram programs[DRASTIC_CUSTOM_SHADER_MAX_PASSES];
   GlTarget textures[2][DRASTIC_CUSTOM_SHADER_MAX_TEXTURES];
+  GlTarget hires[2][DRASTIC_CUSTOM_SHADER_MAX_TEXTURES];
   int valid;
 } GlCustomState;
 
@@ -73,6 +76,14 @@ static GlProgram g_overlay_program;
 static GLuint g_vbo;
 static GLuint g_textures[SCREEN_TEXTURE_COUNT];
 static GlTarget g_work[SCREEN_TEXTURE_COUNT][WORK_TEXTURE_COUNT];
+static unsigned g_texture_bytes[SCREEN_TEXTURE_COUNT]; /* per pixel */
+/* The GPU's 3D: the screens it finished, else 0, and the filters' textures in
+ * their size, which are made when they are first used. */
+static GLuint g_hires[SCREEN_TEXTURE_COUNT];
+static GlTarget g_hires_work[SCREEN_TEXTURE_COUNT][WORK_TEXTURE_COUNT];
+static unsigned g_gpu3d_scale;
+static uint32_t g_gpu3d_serial;
+static bool g_gpu3d_supported, g_gpu3d_ready;
 static GLuint g_area_texture;
 static GLuint g_search_texture;
 static GLuint g_overlay_texture;
@@ -346,6 +357,29 @@ static int create_target(GlTarget *target, int width, int height) {
   return glCheckFramebufferStatus(GL_FRAMEBUFFER) == GL_FRAMEBUFFER_COMPLETE;
 }
 
+static void destroy_target(GlTarget *target) {
+  if (target->framebuffer) glDeleteFramebuffers(1, &target->framebuffer);
+  if (target->texture) glDeleteTextures(1, &target->texture);
+  memset(target, 0, sizeof(*target));
+}
+
+/* A screen as the filters get it. */
+static void source_dimensions(int screen, int *width, int *height) {
+  *width = g_hires[screen] ? (int)(GPU3D_WIDTH * g_gpu3d_scale) : g_texture_width;
+  *height = g_hires[screen] ? (int)(GPU3D_LINES * g_gpu3d_scale) : g_texture_height;
+}
+
+static GLuint source_texture(int screen) {
+  return g_hires[screen] ? g_hires[screen] : g_textures[screen];
+}
+
+static GlTarget *hires_target(GlTarget *target, int screen, int scale) {
+  int width, height;
+  source_dimensions(screen, &width, &height);
+  if (!target->texture && !create_target(target, width * scale, height * scale)) return NULL;
+  return target;
+}
+
 static int create_lookup_texture(GLuint *texture, int width, int height,
                                  const uint8_t *pixels) {
   glGenTextures(1, texture);
@@ -381,11 +415,8 @@ static void destroy_custom_state(GlCustomState *state) {
       glDeleteProgram(state->programs[pass].id);
   for (int screen = 0; screen < 2; screen++) {
     for (int index = 0; index < DRASTIC_CUSTOM_SHADER_MAX_TEXTURES; index++) {
-      GlTarget *texture = &state->textures[screen][index];
-      if (texture->framebuffer)
-        glDeleteFramebuffers(1, &texture->framebuffer);
-      if (texture->texture)
-        glDeleteTextures(1, &texture->texture);
+      destroy_target(&state->textures[screen][index]);
+      destroy_target(&state->hires[screen][index]);
     }
   }
   drastic_custom_shader_destroy(&state->shader);
@@ -483,12 +514,15 @@ bool drastic_renderer_set_custom_shader(const char *relative_path,
 const char *drastic_renderer_last_error(void) { return g_renderer_error; }
 
 static GlTarget *work_target(int screen, DrasticDfxTextureRole role) {
+  int work;
   switch (role) {
-    case DRASTIC_DFX_WORK_A: return &g_work[screen][WORK_A];
-    case DRASTIC_DFX_WORK_B: return &g_work[screen][WORK_B];
-    case DRASTIC_DFX_WORK_2X: return &g_work[screen][WORK_2X];
+    case DRASTIC_DFX_WORK_A: work = WORK_A; break;
+    case DRASTIC_DFX_WORK_B: work = WORK_B; break;
+    case DRASTIC_DFX_WORK_2X: work = WORK_2X; break;
     default: return NULL;
   }
+  if (!g_hires[screen]) return &g_work[screen][work];
+  return hires_target(&g_hires_work[screen][work], screen, work == WORK_2X ? 2 : 1);
 }
 
 static GLuint texture_for_role(int screen, DrasticDfxTextureRole role) {
@@ -496,12 +530,11 @@ static GLuint texture_for_role(int screen, DrasticDfxTextureRole role) {
   if (target) return target->texture;
   if (role == DRASTIC_DFX_AREA) return g_area_texture;
   if (role == DRASTIC_DFX_SEARCH) return g_search_texture;
-  return g_textures[screen];
+  return source_texture(screen);
 }
 
 static void dimensions_for_role(int screen, DrasticDfxTextureRole role,
                                 int *width, int *height) {
-  (void)screen;
   GlTarget *target = work_target(screen, role);
   if (target) {
     *width = target->width;
@@ -511,7 +544,7 @@ static void dimensions_for_role(int screen, DrasticDfxTextureRole role,
   } else if (role == DRASTIC_DFX_SEARCH) {
     *width = 64; *height = 16;
   } else {
-    *width = g_texture_width; *height = g_texture_height;
+    source_dimensions(screen, width, height);
   }
 }
 
@@ -562,8 +595,11 @@ static GlTarget *custom_texture_target(int screen, int texture_index) {
       &g_custom.shader.textures[texture_index];
   if (texture->kind == DRASTIC_CUSTOM_TEXTURE_RAW)
     return &g_custom.textures[0][texture_index];
-  if (texture->kind == DRASTIC_CUSTOM_TEXTURE_TARGET)
-    return &g_custom.textures[screen][texture_index];
+  if (texture->kind == DRASTIC_CUSTOM_TEXTURE_TARGET) {
+    if (!g_hires[screen] || !texture->output_scale)
+      return &g_custom.textures[screen][texture_index];
+    return hires_target(&g_custom.hires[screen][texture_index], screen, texture->output_scale);
+  }
   return NULL;
 }
 
@@ -571,7 +607,7 @@ static GLuint custom_texture_id(int screen, int texture_index) {
   const DrasticCustomTexture *texture =
       &g_custom.shader.textures[texture_index];
   if (texture->kind == DRASTIC_CUSTOM_TEXTURE_FRAMEBUFFER)
-    return g_textures[screen];
+    return source_texture(screen);
   GlTarget *target = custom_texture_target(screen, texture_index);
   return target ? target->texture : 0;
 }
@@ -581,8 +617,7 @@ static void custom_texture_dimensions(int screen, int texture_index,
   const DrasticCustomTexture *texture =
       &g_custom.shader.textures[texture_index];
   if (texture->kind == DRASTIC_CUSTOM_TEXTURE_FRAMEBUFFER) {
-    *width = g_texture_width;
-    *height = g_texture_height;
+    source_dimensions(screen, width, height);
     return;
   }
   GlTarget *target = custom_texture_target(screen, texture_index);
@@ -808,11 +843,19 @@ bool drastic_renderer_init(const DrasticRuntimeConfig *config) {
                                      (EGLNativeWindowType)nwindowGetDefault(),
                                      NULL);
   if (g_surface == EGL_NO_SURFACE) return false;
+  /* (3.2 is for the GPU's 3D, the rest only needs 2.0) */
+  const EGLint gpu3d_attributes[] = {
+    EGL_CONTEXT_MAJOR_VERSION, 3, EGL_CONTEXT_MINOR_VERSION, 2, EGL_NONE
+  };
   const EGLint context_attributes[] = {
     EGL_CONTEXT_CLIENT_VERSION, 2, EGL_NONE
   };
   g_context = eglCreateContext(g_display, egl_config, EGL_NO_CONTEXT,
-                               context_attributes);
+                               gpu3d_attributes);
+  g_gpu3d_supported = g_context != EGL_NO_CONTEXT;
+  if (!g_gpu3d_supported)
+    g_context = eglCreateContext(g_display, egl_config, EGL_NO_CONTEXT,
+                                 context_attributes);
   if (g_context == EGL_NO_CONTEXT ||
       !eglMakeCurrent(g_display, g_surface, g_surface, g_context)) return false;
   EGLint surface_width = 0;
@@ -874,6 +917,56 @@ bool drastic_renderer_init(const DrasticRuntimeConfig *config) {
   return glGetError() == GL_NO_ERROR;
 }
 
+/* Uploads the core's pictures. Returns the mask of the screens. */
+static unsigned upload_core(const DrasticNativeFrame *frame) {
+  unsigned uploaded = 0;
+  for (int screen = 0; screen < SCREEN_TEXTURE_COUNT; screen++) {
+    const GLenum format = frame->bytes_per_pixel == 2 ? GL_RGB : GL_RGBA;
+    const GLenum type = frame->bytes_per_pixel == 2 ? GL_UNSIGNED_SHORT_5_6_5 : GL_UNSIGNED_BYTE;
+    const bool same = g_texture_bytes[screen] == frame->bytes_per_pixel;
+    if (same && !(frame->dirty >> screen & 1u)) continue;
+    glBindTexture(GL_TEXTURE_2D, g_textures[screen]);
+    if (same)
+      glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, (GLsizei)frame->width[screen],
+                      (GLsizei)frame->height[screen], format, type, frame->pixels[screen]);
+    else
+      glTexImage2D(GL_TEXTURE_2D, 0, (GLint)format, (GLsizei)frame->width[screen],
+                   (GLsizei)frame->height[screen], 0, format, type, frame->pixels[screen]);
+    g_texture_bytes[screen] = frame->bytes_per_pixel;
+    g_hires[screen] = 0;
+    uploaded |= 1u << screen;
+  }
+  return uploaded;
+}
+
+/* Puts the 3D into the pictures that were just uploaded. */
+static void draw_gpu3d(const DrasticNativeFrame *core) {
+  const unsigned scale = drastic_gpu3d_scale();
+  if (scale <= 1) return;
+  if (!g_gpu3d_ready) {
+    g_gpu3d_ready = g_gpu3d_supported && drastic_gpu3d_gl_init();
+    if (!g_gpu3d_ready) {
+      printf("OpenGL: the 3D's resources could not be created\n");
+      drastic_gpu3d_set_scale(0);
+    }
+    return; /* the next frames are made for it */
+  }
+  const Gpu3dFrame *frame = drastic_gpu3d_completed(core->bank);
+  if (!frame || frame->serial == g_gpu3d_serial) return;
+  if (g_gpu3d_scale != scale) {
+    for (int screen = 0; screen < SCREEN_TEXTURE_COUNT; screen++) {
+      g_hires[screen] = 0;
+      for (int work = 0; work < WORK_TEXTURE_COUNT; work++)
+        destroy_target(&g_hires_work[screen][work]);
+      for (int index = 0; index < DRASTIC_CUSTOM_SHADER_MAX_TEXTURES; index++)
+        destroy_target(&g_custom.hires[screen][index]);
+    }
+    g_gpu3d_scale = scale;
+  }
+  g_gpu3d_serial = frame->serial;
+  drastic_gpu3d_gl_draw(frame, g_textures, scale, g_hires);
+}
+
 void drastic_renderer_present(const DrasticRuntimeConfig *config,
                               DrasticCoreRenderFrame core_render,
                               void *env, void *clazz,
@@ -882,7 +975,14 @@ void drastic_renderer_present(const DrasticRuntimeConfig *config,
   if (consume_core_frame) {
     glBindFramebuffer(GL_FRAMEBUFFER, 0);
     glActiveTexture(GL_TEXTURE0);
-    core_render(env, clazz, (int)g_textures[0], (int)g_textures[1], 0);
+    DrasticNativeFrame frame;
+    if (drastic_native_frame_lock(&frame)) {
+      const unsigned uploaded = upload_core(&frame);
+      draw_gpu3d(&frame);
+      drastic_native_frame_unlock(NULL, NULL, uploaded);
+    } else {
+      core_render(env, clazz, (int)g_textures[0], (int)g_textures[1], 0);
+    }
     g_filter_valid[0] = g_filter_valid[1] = 0;
   }
 
@@ -927,7 +1027,9 @@ void drastic_renderer_present(const DrasticRuntimeConfig *config,
     draw_overlay(config->rotation);
   if (eglSwapBuffers(g_display, g_surface) != EGL_TRUE) return;
   if (consume_core_frame) {
-    saltynx_set_resolution(g_texture_width, g_texture_height);
+    int width, height;
+    source_dimensions(g_hires[0] ? 0 : 1, &width, &height);
+    saltynx_set_resolution(width, height);
     saltynx_frame(2);
   }
   g_frames++;
@@ -953,12 +1055,16 @@ void drastic_renderer_shutdown(void) {
     glDeleteTextures(SCREEN_TEXTURE_COUNT, g_textures);
     for (int screen = 0; screen < SCREEN_TEXTURE_COUNT; screen++) {
       for (int work = 0; work < WORK_TEXTURE_COUNT; work++) {
-        if (g_work[screen][work].framebuffer)
-          glDeleteFramebuffers(1, &g_work[screen][work].framebuffer);
-        if (g_work[screen][work].texture)
-          glDeleteTextures(1, &g_work[screen][work].texture);
+        destroy_target(&g_work[screen][work]);
+        destroy_target(&g_hires_work[screen][work]);
       }
+      g_texture_bytes[screen] = 0;
+      g_hires[screen] = 0;
     }
+    if (g_gpu3d_ready) drastic_gpu3d_gl_shutdown();
+    g_gpu3d_ready = false;
+    g_gpu3d_scale = 0;
+    g_gpu3d_serial = 0;
     if (g_area_texture) glDeleteTextures(1, &g_area_texture);
     if (g_search_texture) glDeleteTextures(1, &g_search_texture);
     if (g_overlay_texture) glDeleteTextures(1, &g_overlay_texture);

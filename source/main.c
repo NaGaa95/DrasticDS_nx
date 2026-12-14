@@ -17,9 +17,10 @@
 #include "archive_loader.h"
 #include "core_patch.h"
 #include "drastic_cheevos.h"
-#include "drastic_frame.h"
 #include "drastic_compat.h"
 #include "drastic_config.h"
+#include "drastic_frame.h"
+#include "drastic_gpu3d.h"
 #include "drastic_jit.h"
 #include "drastic_renderer.h"
 #include "saltynx.h"
@@ -503,6 +504,8 @@ typedef struct {
   int fast_forward_toggle;
   int microphone_feed;
   int exit_requested;
+  int menu_requested;
+  int save_requested;
   int state_slot;
   int stylus_speed;
   int lua_rotation_sent;
@@ -694,7 +697,11 @@ static int process_input(DrasticRuntimeConfig *config,
   }
 
   if (pressed & DRASTIC_INPUT_HOTKEY_BIT(
-                    DRASTIC_INPUT_HOTKEY_SAVE_STATE)) {
+                    DRASTIC_INPUT_HOTKEY_SAVE_STATE))
+    controls->save_requested = 1;
+  /* A state keeps the core's picture, which has to have the 3D. */
+  if (controls->save_requested && drastic_gpu3d_picture_complete()) {
+    controls->save_requested = 0;
     core.pauseSystem(fake_env, clazz, 1);
     if (core.saveState(fake_env, clazz, controls->state_slot, 1))
       drastic_cheevos_state_saved(controls->state_slot);
@@ -770,6 +777,14 @@ static int process_input(DrasticRuntimeConfig *config,
                 &controls->motion_source_sent);
   drastic_input_sampler_update_runtime(sampler, config, true);
   return 0;
+}
+
+/* States are also saved from the menu, where the game is paused. */
+static void open_menu_when_complete(RuntimeControls *controls, DrasticIngameMenu *menu, int requested) {
+  if (requested) controls->menu_requested = 1;
+  if (!controls->menu_requested || !drastic_gpu3d_picture_complete()) return;
+  controls->menu_requested = 0;
+  drastic_menu_open(menu);
 }
 
 static int has_archive_extension(const char *path) {
@@ -916,13 +931,14 @@ int main(void) {
   resolve_core();
   if (!drastic_compat_install(&emu_mod))
     fatal_error("Unsupported Drastic ARM64 core compatibility layout.");
-  if (drastic_renderer_is_deko3d() && !drastic_native_frame_install(&emu_mod))
+  if (!drastic_native_frame_install(&emu_mod))
     fatal_error("Unsupported Drastic ARM64 native framebuffer layout.\n"
-                "Deko3D requires r2.6.0.4a build 109.");
+                "r2.6.0.4a build 109 is required.");
   core_patch_begin(&emu_mod);
-  if (!drastic_frame_install(&emu_mod))
+  if (!drastic_frame_install(&emu_mod) || !drastic_gpu3d_install(&emu_mod))
     fatal_error("Unsupported Drastic ARM64 core function layout.\n"
                 "r2.6.0.4a build 109 is required.");
+  drastic_gpu3d_set_scale((unsigned)runtime.gpu3d_scale);
   if (!configure_core_jit(&emu_mod))
     fatal_error("Unsupported Drastic ARM64 core JIT layout.");
   so_finalize(&emu_mod);
@@ -1129,7 +1145,7 @@ int main(void) {
       update_runtime_hud(&hud, &runtime, &controls, 0);
       drastic_renderer_present(&runtime, core.renderFrame, fake_env, clazz,
                                overlay_frame(), false);
-      if (open_menu) drastic_menu_open(menu);
+      open_menu_when_complete(&controls, menu, open_menu);
       svcSleepThread(16 * 1000 * 1000LL);
       continue;
     }
@@ -1157,7 +1173,7 @@ int main(void) {
     }
     /* Complete the waitScreen/renderFrame pair before pauseSystem() opens the
      * menu; the request is local to this frame and needs no persistent state. */
-    if (open_menu) drastic_menu_open(menu);
+    open_menu_when_complete(&controls, menu, open_menu);
     boot_frames++;
   }
   if (lifecycle_hooked) {

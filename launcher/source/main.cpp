@@ -554,6 +554,8 @@ static void updateAutoFirmwareLanguageLabel() {
 static const Choice C_backend[]  = { {"Deko3D (native)","deko3d"}, {"Vulkan (NVK)","vk"}, {"OpenGL (NVC0)","gl"},
                                      {"Zink (OpenGL on NVK)","zink"} };
 static const Choice C_bool[]     = { {"Off","false"}, {"On","true"} };
+static const Choice C_gpu3d[]    = { {"Off","0"}, {"2x (512x384)","2"}, {"3x (768x576)","3"}, {"4x (1024x768)","4"},
+                                     {"5x (1280x960)","5"}, {"6x (1536x1152)","6"} };
 static const Choice C_backgroundFit[] = { {"Contain","contain"}, {"Fill","fill"}, {"Stretch","stretch"} };
 static const Choice C_lsfgFlow[] = { {"Quarter (recommended)","0.25"},
                                      {"Half","0.5"} };
@@ -635,6 +637,7 @@ static const Opt S_graphics[] = {
   O_CHOICE("Show FPS",          "Drastic/ShowFPS", C_bool, "false"),
 };
 static const Opt S_enhance[] = {
+  O_CHOICE("GPU 3D resolution",  "Wrapper/Gpu3DScale", C_gpu3d, "0"),
   O_CHOICE("High-resolution 3D", "Drastic/Hires3D", C_bool, "false"),
   O_CHOICE("Threaded 3D",        "Drastic/Threaded3D", C_bool, "true"),
   O_CHOICE("Disable edge marking","Drastic/DisableEdgeMarking", C_bool, "false"),
@@ -795,6 +798,8 @@ static const SettingHelpEntry SETTING_HELP[] = {
   {"Drastic/ShowFPS", "Performance display",
    "Shows DraStic's on-screen speed and frame-rate indicator while a game is running."},
 
+  {"Wrapper/Gpu3DScale", "Visual enhancement",
+   "Draws the 3D graphics with the GPU at a multiple of the Nintendo DS resolution, with every renderer. It is sharper than High-resolution 3D, which it replaces, and lighter on the CPU. 2D graphics keep their resolution. Turn it off if the 3D of a game looks wrong."},
   {"Drastic/Hires3D", "Visual enhancement",
    "Renders Nintendo DS 3D graphics at twice their normal resolution. This improves 3D clarity but substantially increases emulation work and does not upscale 2D layers."},
   {"Drastic/Threaded3D", "Performance / compatibility",
