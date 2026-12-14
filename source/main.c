@@ -788,6 +788,21 @@ static void open_menu_when_complete(RuntimeControls *controls, DrasticIngameMenu
   drastic_menu_open(menu);
 }
 
+/* Not just for a signal: the display has to get every picture once, also when
+ * they are completed close to when it takes them. */
+static void wait_for_picture(void *clazz, const CoreGameThread *game) {
+  const unsigned wanted =
+      drastic_native_frame_wanted(drastic_renderer_lsfg_enabled());
+  const u64 limit = armGetSystemTick() +
+      armNsToTicks((wanted + 2) * UINT64_C(16000000));
+  do {
+    pthr_capture_next_cond_wait_as_frame_sync();
+    core.waitScreen(fake_env, clazz);
+  } while (drastic_native_frame_new() < wanted &&
+           !__atomic_load_n(&game->finished, __ATOMIC_ACQUIRE) &&
+           armGetSystemTick() < limit);
+}
+
 static int has_archive_extension(const char *path) {
   const char *extension = strrchr(path, '.');
   return extension && (!strcasecmp(extension, ".zip") ||
@@ -1063,6 +1078,7 @@ int main(void) {
     .archive = native_archive,
   };
   drastic_cheevos_init(&runtime, prepared_rom_path);
+  pthr_leave_emulation_core();
   const int game_thread_result = core_game_thread_start(&game);
   if (game_thread_result != 0)
     fatal_error("Could not create the Drastic emulation thread (%d).",
@@ -1156,8 +1172,7 @@ int main(void) {
      * gameplay input independently while this render loop is blocked. */
     const int open_menu = process_input(
         &runtime, &controls, clazz, menu, input_sampler);
-    pthr_capture_next_cond_wait_as_frame_sync();
-    core.waitScreen(fake_env, clazz);
+    wait_for_picture(clazz, &game);
     if (__atomic_load_n(&game.finished, __ATOMIC_ACQUIRE))
       break;
     update_runtime_hud(&hud, &runtime, &controls, 1);
@@ -1215,6 +1230,7 @@ int main(void) {
   so_unload(&emu_mod);
   saltynx_stop();
   switchStorageShutdown();
+  pthr_return_to_main_core();
   extern void NX_NORETURN __libnx_exit(int rc);
   __libnx_exit(0);
   return 0;

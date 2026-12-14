@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: MIT
 // Exercise the production renderer with a recording deko API. GPU shaders and
 // LSFG computation are tested separately; this checks image ownership/pacing,
-// late framebuffer capture, UI placement and original/generated ordering.
+// framebuffer capture before the wait for an image, UI placement and
+// original/generated ordering.
 #define __SO_UTIL_H__
 typedef struct so_module so_module;
 #include "../../source/drastic_deko_renderer.cpp"
@@ -21,7 +22,8 @@ struct Swapchain { unsigned count, cursor{}; int acquired=-1; std::vector<const 
 }
 namespace {
 bool pref_low{}, pref_fg{}, initializing{};
-unsigned acquired_serial{}, captured_serial{}, presented{}, allocated_blocks{}, scanline_draws{};
+unsigned captured_serial{}, shown_serial{}, presented{}, allocated_blocks{}, scanline_draws{};
+bool core_locked{}, image_held{};
 unsigned next_kind{}, next_id=1;
 unsigned source_scale=1, saltynx_frames{}, saltynx_width{}, saltynx_height{};
 unsigned gpu3d_scale{}, shown_scale=1, gpu3d_draws{};
@@ -57,14 +59,19 @@ void fatal_error(const char *fmt,...) {
   throw std::runtime_error(message);
 }
 bool drastic_native_frame_lock(DrasticNativeFrame *frame) {
-  if(!initializing) check(acquired_serial>captured_serial,"captured core before image acquisition");
-  captured_serial=acquired_serial; shown_scale=source_scale; lease_needed=false;
-  *frame={}; frame->allocation=core_pool; frame->bank=acquired_serial%2;
+  check(!core_locked&&!image_held,"captured core after image acquisition");
+  core_locked=true; ++captured_serial; shown_scale=source_scale; lease_needed=false;
+  if(initializing) shown_serial=captured_serial;
+  *frame={}; frame->allocation=core_pool; frame->bank=captured_serial%2;
   frame->dirty=3; frame->bytes_per_pixel=4;
   for(unsigned i=0;i<2;++i) { frame->width[i]=256*source_scale; frame->height[i]=192*source_scale; frame->pixels[i]=core_pool+frame->bank*DRASTIC_NATIVE_BANK_BYTES+i*DRASTIC_NATIVE_SCREEN_BYTES; }
   return true;
 }
+void drastic_native_frame_acquired(void) {
+  check(image_held&&captured_serial==shown_serial+1,"core capture without its own image"); shown_serial=captured_serial;
+}
 void drastic_native_frame_unlock(void *lease,DrasticNativeFrameWait,unsigned uploaded) {
+  check(core_locked,"unlocked core twice"); core_locked=false;
   if(uploaded||lease_needed) check(lease&&get<Fence>(static_cast<DkFence *>(lease)).submitted,"published unsubmitted DMA fence");
 }
 void drastic_native_frame_detach() {}
@@ -137,7 +144,8 @@ DkSwapchain dkSwapchainCreate(const DkSwapchainMaker *m) {
 void dkSwapchainDestroy(DkSwapchain s) { check(s->acquired<0,"destroyed acquired image"); delete s; }
 void dkSwapchainSetSwapInterval(DkSwapchain,unsigned) {}
 int dkQueueAcquireImage(DkQueue,DkSwapchain s) {
-  check(s->acquired<0,"two simultaneously acquired VI images"); ++acquired_serial;
+  check(s->acquired<0,"two simultaneously acquired VI images");
+  check(!core_locked,"waited for an image with the core locked"); image_held=true;
   return s->acquired=int(s->cursor++%s->count);
 }
 void dkQueuePresentImage(DkQueue q,DkSwapchain s,int index) {
@@ -145,7 +153,7 @@ void dkQueuePresentImage(DkQueue q,DkSwapchain s,int index) {
   check(q->submitted&&q->submitted->target==s->images[index],"wrong presentation target");
   check(q->submitted->copy_kind==next_kind,"wrong original/generated order");
   check(q->submitted->ui==5,"UI missing from presented frame");
-  next_kind=next_kind==2?1:0; ++presented; s->acquired=-1;
+  next_kind=next_kind==2?1:0; ++presented; s->acquired=-1; image_held=false;
 }
 void dkCmdBufBindRenderTargets(DkCmdBuf c,const DkImageView *const v[],uint32_t n,const DkImageView *) { check(n==1,"target count"); c->target=v[0]->pImage; }
 void dkCmdBufBindUniformBuffers(DkCmdBuf c,DkStage stage,uint32_t,const DkBufExtents b[],uint32_t n) { check(n==1,"uniform count"); if(stage==DkStage_Fragment)c->parameters=reinterpret_cast<void *>(b[0].addr); }
@@ -241,6 +249,6 @@ int main() {
     drastic_deko_renderer_shutdown(); gpu3d_scale=0;
     check(gpu3d_draws==4*15-1&&!gpu3d_ready,"3D frames were not all drawn");
     check(allocated_blocks==0&&commands.empty(),"native resource leak with the GPU's 3D");
-    std::cout<<"Native presentation passed: 8 queue/LSFG/output configurations, "<<presented<<" presents; late capture, VI ownership, scanline, overlays, resource reuse and GPU 3D screens\n";
+    std::cout<<"Native presentation passed: 8 queue/LSFG/output configurations, "<<presented<<" presents; capture order, VI ownership, scanline, overlays, resource reuse and GPU 3D screens\n";
   } catch(const std::exception &e) { std::cerr<<e.what()<<'\n'; return 1; }
 }

@@ -33,6 +33,14 @@ bool drastic_native_frame_install(so_module *module);
 bool drastic_native_frame_lock(DrasticNativeFrame *frame);
 void drastic_native_frame_unlock(void *lease, DrasticNativeFrameWait wait,
                                  unsigned uploaded);
+/* How many pictures the core has completed since the last lock. */
+unsigned drastic_native_frame_new(void);
+/* How many of them the next lock should wait for, so that each picture stays
+ * on the display for one refresh. Frame generation shows every picture for
+ * two refreshes, which at 60 Hz is every second picture. */
+unsigned drastic_native_frame_wanted(bool generating);
+/* Right after the display has made room for the picture that was locked. */
+void drastic_native_frame_acquired(void);
 /* Call after draining GPU work and before the core releases its allocation. */
 void drastic_native_frame_detach(void);
 

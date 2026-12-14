@@ -1027,6 +1027,7 @@ void drastic_renderer_present(const DrasticRuntimeConfig *config,
     draw_overlay(config->rotation);
   if (eglSwapBuffers(g_display, g_surface) != EGL_TRUE) return;
   if (consume_core_frame) {
+    drastic_native_frame_acquired();
     int width, height;
     source_dimensions(g_hires[0] ? 0 : 1, &width, &height);
     saltynx_set_resolution(width, height);

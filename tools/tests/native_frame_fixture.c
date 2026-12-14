@@ -43,6 +43,48 @@ static void test_wait(void *object) {
   waits++;
 }
 
+static int pacing_test(void) {
+  DrasticNativeFrame frame;
+  CHECK(drastic_native_frame_lock(&frame));
+  drastic_native_frame_unlock(NULL, NULL, 3);
+  /* Two pictures between locks, then one: frame generation waits for pairs
+   * only while they usually come in pairs. */
+  for (int i = 0; i < 64; i++) {
+    native_flip(); native_flip();
+    CHECK(drastic_native_frame_new() == 2);
+    CHECK(drastic_native_frame_lock(&frame) && !drastic_native_frame_new());
+    drastic_native_frame_unlock(NULL, NULL, 3);
+    drastic_native_frame_acquired();
+    if (i == 4) CHECK(drastic_native_frame_wanted(true) == 1);
+  }
+  CHECK(drastic_native_frame_wanted(true) == 2);
+  CHECK(drastic_native_frame_wanted(false) == 1 && drastic_native_frame_wanted(true) == 1);
+  /* A picture of backlog that stays is dropped once, and later each time. */
+  for (unsigned patience = SHORTEST_PATIENCE, round = 0; round < 8; round++) {
+    for (unsigned i = 0; i < patience; i++) {
+      CHECK(drastic_native_frame_wanted(false) == 1);
+      native_flip();
+      drastic_native_frame_acquired();
+    }
+    CHECK(drastic_native_frame_wanted(false) == 2);
+    if (patience < LONGEST_PATIENCE) patience *= 2;
+    CHECK(drastic_native_frame_lock(&frame));
+    drastic_native_frame_unlock(NULL, NULL, 3);
+    drastic_native_frame_acquired();
+  }
+  /* One that comes and goes isn't. */
+  for (unsigned i = 0; i < 5 * LONGEST_PATIENCE; i++) {
+    CHECK(drastic_native_frame_wanted(false) == 1);
+    if (i % 50) native_flip();
+    else {
+      CHECK(drastic_native_frame_lock(&frame));
+      drastic_native_frame_unlock(NULL, NULL, 3);
+    }
+    drastic_native_frame_acquired();
+  }
+  return 0;
+}
+
 int bridge_test(void) {
   so_module module = {0};
   module.load_base = module.load_virtbase = module_image;
@@ -118,7 +160,7 @@ int bridge_test(void) {
   CHECK(!locked && !g_leases[0].wait && !g_leases[1].wait);
   native_flip();
   CHECK(waits == 4095 && !error_line);
-  return 0;
+  return pacing_test();
 }
 
 int dksh_check(const void *bytes, size_t size, unsigned stage) {

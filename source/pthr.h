@@ -79,6 +79,10 @@ void pthr_pin_bg_core(void);
 
 void pthr_pin_emulation_core(void);
 
+/* For the main thread, while the emulation thread runs. */
+void pthr_leave_emulation_core(void);
+void pthr_return_to_main_core(void);
+
 void pthr_ensure_fake_tls(void);
 
 /* Drastic's screen-ready condition is used as an edge notification even

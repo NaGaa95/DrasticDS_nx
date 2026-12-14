@@ -658,26 +658,33 @@ extern "C" void drastic_deko_renderer_present(const DrasticRuntimeConfig *config
   }
   Slot &s = g_slots[g_frames % kSlots];
   if (!begin(s)) { require_healthy_renderer(); return; }
-  const int image_index = dkQueueAcquireImage(g_queue, g_swapchain);
-  if (image_index < 0 || unsigned(image_index) >= g_image_count) {
-    g_failed = true; fail("Native swapchain acquire failed"); require_healthy_renderer(); return;
-  }
   /* DMA writes must wait for the previous frame's texture reads. */
   dkCmdBufBarrier(s.cmd, DkBarrier_Full, DkInvalidateFlags_L2Cache);
-  DrasticNativeFrame frame{}; bool locked = false, leased = false; unsigned uploaded = 0;
   if (consume_core_frame) {
-    /* Acquire can wait for scanout. Select the latest bank only after it
-     * returns; never retain a captured source frame through that wait. */
-    locked = drastic_native_frame_lock(&frame);
+    /* Taken before the wait for scanout: a picture that completes during it is
+     * the next one. The newest one after the wait can be the one after that,
+     * or the same again, whenever the core completes them near scanout. */
+    DrasticNativeFrame frame{}; unsigned uploaded = 0;
+    const bool locked = drastic_native_frame_lock(&frame);
     if (!locked || !upload_core(s, frame, uploaded)) {
       if (locked) drastic_native_frame_unlock(nullptr, nullptr, 0);
       g_failed = true;
       if (!g_error[0]) fail("Could not acquire the completed core screens");
       require_healthy_renderer(); return;
     }
-    leased = draw_gpu3d(s, frame) || uploaded;
+    const bool leased = draw_gpu3d(s, frame) || uploaded;
     if (leased) dkCmdBufSignalFence(s.cmd, &g_copy_fences[frame.bank], true);
+    /* Publishing only a submitted fence keeps the producer safe. */
+    dkQueueSubmitCommands(g_queue, dkCmdBufFinishList(s.cmd));
+    dkQueueFlush(g_queue);
+    drastic_native_frame_unlock(leased ? &g_copy_fences[frame.bank] : nullptr,
+                                leased ? wait_core_copy : nullptr, uploaded);
   }
+  const int image_index = dkQueueAcquireImage(g_queue, g_swapchain);
+  if (image_index < 0 || unsigned(image_index) >= g_image_count) {
+    g_failed = true; fail("Native swapchain acquire failed"); require_healthy_renderer(); return;
+  }
+  if (consume_core_frame) drastic_native_frame_acquired();
   state(s);
   bool ok = update_overlay(s, overlay);
   if (g_filter != config->video_filter) {
@@ -718,12 +725,8 @@ extern "C" void drastic_deko_renderer_present(const DrasticRuntimeConfig *config
     if (ok) copy_frame(s, generated ? generated : original, out);
   }
   if (ok) ok = draw_ui(s, out, *config, overlay);
-  /* Also submit on a recording error: an early upload fence may already be in
-   * this list. Publishing only a submitted fence keeps the producer safe. */
   dkCmdBufBarrier(s.cmd, DkBarrier_Full, 0);
   submit(s);
-  if (locked) drastic_native_frame_unlock(leased ? &g_copy_fences[frame.bank] : nullptr,
-                                          leased ? wait_core_copy : nullptr, uploaded);
   dkQueuePresentImage(g_queue, g_swapchain, image_index);
   if (!ok) g_failed = true;
   require_healthy_renderer();

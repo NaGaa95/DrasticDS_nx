@@ -250,6 +250,30 @@ void pthr_pin_emulation_core(void) {
 
 }
 
+/* The main thread presents the pictures. It starts on the core of the
+ * emulation thread and runs ahead of it, so anything slow it does, like a new
+ * background picture, would hold the game up. */
+static s32 main_core;
+static u64 main_mask;
+
+void pthr_leave_emulation_core(void) {
+  mutexLock(&core_lock);
+  core_init_once();
+  const int core = work_list[work_count - 1];
+  const unsigned m = work_mask;
+  mutexUnlock(&core_lock);
+  if (R_FAILED(svcGetThreadCoreMask(&main_core, &main_mask, CUR_THREAD_HANDLE)))
+    main_mask = 0;
+  else
+    svcSetThreadCoreMask(CUR_THREAD_HANDLE, core, m);
+}
+
+void pthr_return_to_main_core(void) {
+  if (main_mask)
+    svcSetThreadCoreMask(CUR_THREAD_HANDLE, main_core, (u32)main_mask);
+  main_mask = 0;
+}
+
 // Heavy worker threads are round-robined over the work pool and can migrate
 // within that pool without moving onto the primary emulation core.
 static void assign_work_core(void) {

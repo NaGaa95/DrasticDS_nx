@@ -2504,6 +2504,34 @@ static void capture_core_frame(DrasticCoreRenderFrame core_render,
   drastic_vk_capture_end();
 }
 
+static int flush_staging(void) {
+  if (g_staging_coherent) return 1;
+  const VkMappedMemoryRange range = {
+    .sType = VK_STRUCTURE_TYPE_MAPPED_MEMORY_RANGE,
+    .memory = g_staging_memory,
+    .offset = g_staging_base,
+    .size = g_staging_stride,
+  };
+  return vk_ok(vkFlushMappedMemoryRanges(g_device, 1, &range));
+}
+
+/* Runs what is recorded when there is no image to show it in: the textures
+ * already count on it. */
+static void submit_unshown(uint32_t slot_index) {
+  RenderFrameSlot *frame = &g_frame_slots[slot_index];
+  if (!vk_ok(vkEndCommandBuffer(frame->command)) || !flush_staging() ||
+      !vk_ok(vkResetFences(g_device, 1, &frame->fence)))
+    return;
+  const VkSubmitInfo submit = {
+    .sType = VK_STRUCTURE_TYPE_SUBMIT_INFO,
+    .commandBufferCount = 1,
+    .pCommandBuffers = &frame->command,
+  };
+  if (!vk_ok(vkQueueSubmit(g_queue, 1, &submit, frame->fence))) return;
+  frame->pending = 1;
+  g_frame_slot_cursor = (slot_index + 1) % g_frame_slot_count;
+}
+
 static int wait_frame_slot(uint32_t slot_index) {
   RenderFrameSlot *slot = &g_frame_slots[slot_index];
   if (!slot->pending) return 1;
@@ -2546,14 +2574,13 @@ void drastic_renderer_present(const DrasticRuntimeConfig *config,
     return;
   const int upload_screens = consume_core_frame;
   /* (the GPU's 3D belongs to the same frame, and is read while this one is recorded) */
-  const int defer_core_capture = consume_core_frame &&
-      (g_low_latency || drastic_gpu3d_scale() > 1);
+  const int capture_with_3d = consume_core_frame && drastic_gpu3d_scale() > 1;
   int core_frame_consumed = !consume_core_frame;
   /* Use DraStic's own renderFrame selection instead of getScreenBuffers().
    * The latter reads the active producer buffer; renderFrame atomically picks
    * the completed buffer and both screen regions before invoking our Vulkan
    * upload hooks. */
-  if (consume_core_frame && !defer_core_capture)
+  if (consume_core_frame && !capture_with_3d)
     capture_core_frame(core_render, env, clazz, &core_frame_consumed, NULL);
 
   /* Complete the LSFG -> native-present handoff before acquiring or writing
@@ -2580,22 +2607,10 @@ void drastic_renderer_present(const DrasticRuntimeConfig *config,
   }
   if (upload_screens) g_filter_valid[0] = g_filter_valid[1] = 0;
 
-  uint32_t image_index = 0;
-  const VkResult acquired = vkAcquireNextImageKHR(
-      g_device, g_swapchain, UINT64_C(50000000), frame->acquired,
-      VK_NULL_HANDLE,
-      &image_index);
-  if (acquired == VK_TIMEOUT) {
-    capture_core_frame(core_render, env, clazz, &core_frame_consumed, NULL);
-    return;
-  }
-  if (acquired != VK_SUCCESS && acquired != VK_SUBOPTIMAL_KHR) {
-    capture_core_frame(core_render, env, clazz, &core_frame_consumed, NULL);
-    return;
-  }
-
+  /* Taken before the wait for the display: a picture that completes during it
+   * is the next one. */
   DrasticNativeFrame native = {0};
-  if (defer_core_capture)
+  if (capture_with_3d)
     capture_core_frame(core_render, env, clazz, &core_frame_consumed, &native);
   if (upload_screens) {
     const size_t pixels = (size_t)g_ds_width * g_ds_height;
@@ -2614,6 +2629,17 @@ void drastic_renderer_present(const DrasticRuntimeConfig *config,
     g_hires[0] = g_hires[1] = 0;
   }
   if (!begun) return;
+
+  uint32_t image_index = 0;
+  const VkResult acquired = vkAcquireNextImageKHR(
+      g_device, g_swapchain, UINT64_C(50000000), frame->acquired,
+      VK_NULL_HANDLE,
+      &image_index);
+  if (acquired != VK_SUCCESS && acquired != VK_SUBOPTIMAL_KHR) {
+    submit_unshown(slot_index);
+    return;
+  }
+  if (consume_core_frame) drastic_native_frame_acquired();
   for (int screen = 0; screen < 2; screen++)
     if (g_hires[screen] && !prepare_hires_custom(screen)) g_hires[screen] = 0;
   const int upload_overlay = overlay && overlay->visible && overlay->pixels &&
@@ -2628,18 +2654,7 @@ void drastic_renderer_present(const DrasticRuntimeConfig *config,
            overlay->pixels, bytes);
   }
   build_draws(config, overlay);
-  if (!g_staging_coherent) {
-    const VkMappedMemoryRange range = {
-      .sType = VK_STRUCTURE_TYPE_MAPPED_MEMORY_RANGE,
-      .memory = g_staging_memory,
-      .offset = g_staging_base,
-      .size = g_staging_stride,
-    };
-    result = vkFlushMappedMemoryRanges(g_device, 1, &range);
-    if (!vk_ok(result)) {
-      return;
-    }
-  }
+  if (!flush_staging()) return;
   if (!record_commands(frame->command, image_index, upload_overlay,
                        overlay_texture, config)) {
     return;

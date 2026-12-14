@@ -20,6 +20,16 @@ static struct { void *object; DrasticNativeFrameWait wait; } g_leases[2];
 static struct { unsigned bits, resolution[2]; bool valid; } g_banks[2];
 static unsigned g_pending_dirty;
 static unsigned g_locked_bank;
+static unsigned g_completed, g_taken; /* pictures, and the last one that was locked */
+
+/* Both the core and the display run at 60 Hz, so the time between them stays
+ * as it is. If the next picture is always complete before the display takes
+ * the last one, the presentation is a whole picture late: one is left out
+ * after this many in a row. The number grows in case it doesn't last. */
+enum { SHORTEST_PATIENCE = 60, LONGEST_PATIENCE = 1920 };
+static unsigned g_late, g_on_time, g_patience = SHORTEST_PATIENCE;
+static bool g_leave_one_out;
+static unsigned g_average; /* pictures completed from lock to lock, in 1/256 */
 
 static uint32_t read32(const void *address) {
   uint32_t value; memcpy(&value, address, sizeof(value)); return value;
@@ -48,6 +58,7 @@ static void native_flip(void) {
   g_banks[completed].valid = true;
   g_pending_dirty |= g_state[DIRTY] & 3;
   g_state[DIRTY] = 0;
+  __atomic_store_n(&g_completed, g_completed + 1, __ATOMIC_RELEASE);
   memcpy(g_state + WRITE_BANK, &next, sizeof(next));
   pthread_cond_signal_soloader((pthread_cond_t_bionic *)(g_state + CONDITION));
   pthread_mutex_unlock_soloader(frame_mutex());
@@ -103,7 +114,35 @@ bool drastic_native_frame_install(so_module *module) {
   memset(g_leases, 0, sizeof(g_leases));
   memset(g_banks, 0, sizeof(g_banks));
   g_pending_dirty = 0;
+  g_completed = g_taken = 0;
+  g_late = g_on_time = g_average = 0;
+  g_patience = SHORTEST_PATIENCE;
+  g_leave_one_out = false;
   return true;
+}
+
+unsigned drastic_native_frame_new(void) {
+  return __atomic_load_n(&g_completed, __ATOMIC_ACQUIRE) - g_taken;
+}
+
+unsigned drastic_native_frame_wanted(bool generating) {
+  if (!generating) g_average = 0;
+  const unsigned wanted = (g_average > 448 ? 2 : 1) + g_leave_one_out;
+  g_leave_one_out = false;
+  return wanted;
+}
+
+void drastic_native_frame_acquired(void) {
+  if (!drastic_native_frame_new()) {
+    g_late = 0;
+    if (++g_on_time >= LONGEST_PATIENCE) g_patience = SHORTEST_PATIENCE;
+    return;
+  }
+  g_on_time = 0;
+  if (++g_late < g_patience) return;
+  g_late = 0;
+  g_leave_one_out = true;
+  if (g_patience < LONGEST_PATIENCE) g_patience *= 2;
 }
 
 bool drastic_native_frame_lock(DrasticNativeFrame *frame) {
@@ -142,6 +181,9 @@ bool drastic_native_frame_lock(DrasticNativeFrame *frame) {
     frame->pixels[screen] = bank + screen * DRASTIC_NATIVE_SCREEN_BYTES;
   }
   g_locked_bank = frame->bank;
+  const unsigned passed = g_completed - g_taken;
+  g_average += (int)((passed < 3 ? passed : 3) * 256 - g_average) / 16;
+  g_taken = g_completed;
   return true;
 }
 
