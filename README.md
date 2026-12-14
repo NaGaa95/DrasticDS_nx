@@ -286,9 +286,6 @@ JOBS=16 DRASTIC_APK_DIR=/path/to/extracted-apk \
 
 ### Credits
 
-* Settings icon adapted from [Autorun](https://github.com/autorunhq/autorun),
-  under LGPL 2.1 or later; source attribution and license are in
-  `launcher/romfs/icons/` and bundled with the launcher.
 * Drastic developers.
 * fgsfds for the Switch so-loader groundwork reused here.
 * TheOfficialFloW for the original Android so-loader lineage.
