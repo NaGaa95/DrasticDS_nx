@@ -79,6 +79,11 @@ typedef struct {
   int vibration;
   int motion;
   int lua_enabled;
+  int achievements;
+  int achievement_popups;
+  int achievement_indicators;
+  int achievement_leaderboards;
+  int achievement_encore;
   DrasticStylusMode stylus_mode;
   int mouse_stylus;
   int motion_stylus_sensitivity;

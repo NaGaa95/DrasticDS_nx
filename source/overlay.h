@@ -32,7 +32,10 @@ int overlay_height(void);
 void overlay_begin(void);
 void overlay_finish(void);
 void overlay_hide(void);
-void overlay_draw_hud(bool show_fps, float fps, bool fast_forward);
+/* extra() draws on the same picture. extra_version is 0 when it has nothing to
+ * draw, and another number whenever it would draw something else. */
+void overlay_draw_hud(bool show_fps, float fps, bool fast_forward,
+                      unsigned extra_version, void (*extra)(void));
 const DrasticOverlayFrame *overlay_frame(void);
 
 void overlay_fill_rect(int x, int y, int width, int height, uint32_t color);

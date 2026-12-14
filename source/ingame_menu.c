@@ -10,6 +10,7 @@
 #include <string.h>
 
 #include "config.h"
+#include "drastic_cheevos.h"
 #include "drastic_renderer.h"
 #include "drastic_background.h"
 #include "drastic_background_files.h"
@@ -30,6 +31,7 @@ enum MenuPage {
   MENU_MAIN,
   MENU_STATES,
   MENU_CHEATS,
+  MENU_ACHIEVEMENTS,
   MENU_DISPLAY,
   MENU_FILTER_PICKER,
   MENU_BACKGROUND_PICKER,
@@ -68,6 +70,7 @@ struct DrasticIngameMenu {
   void *snapshot_bottom_array;
   MenuCheat *cheats;
   int cheat_count;
+  DrasticCheevoList *achievements;
   char folders[MENU_FOLDER_LIMIT][96];
   unsigned char folder_multi_select[MENU_FOLDER_LIMIT];
   int folder_count;
@@ -684,6 +687,7 @@ enum MainMenuItem {
   MAIN_LID,
   MAIN_STATES,
   MAIN_CHEATS,
+  MAIN_ACHIEVEMENTS,
   MAIN_DISPLAY,
   MAIN_EMULATION,
   MAIN_AUDIO_INPUT,
@@ -698,9 +702,8 @@ enum MainMenuItem {
 static int main_item_available(int item) {
 #ifdef USE_VULKAN
   if (item == MAIN_LSFG) return drastic_renderer_lsfg_available();
-#else
-  (void)item;
 #endif
+  if (item == MAIN_ACHIEVEMENTS) return drastic_cheevos_available();
   return 1;
 }
 
@@ -710,6 +713,7 @@ static void render_main(DrasticIngameMenu *menu) {
     [MAIN_LID] = {.label = menu->lid_closed ? "Open DS lid" : "Close DS lid"},
     [MAIN_STATES] = {.label = "Save states", .type = ROW_LINK},
     [MAIN_CHEATS] = {.label = "Cheats", .type = ROW_LINK},
+    [MAIN_ACHIEVEMENTS] = {.label = "Achievements", .type = ROW_LINK},
     [MAIN_DISPLAY] = {.label = "Screen layout & filters", .type = ROW_LINK},
     [MAIN_EMULATION] = {.label = "Emulation options", .type = ROW_LINK},
     [MAIN_AUDIO_INPUT] = {.label = "Audio, input & motion", .type = ROW_LINK},
@@ -723,9 +727,17 @@ static void render_main(DrasticIngameMenu *menu) {
     [MAIN_RESET] = {.label = "Reset game"},
     [MAIN_QUIT] = {.label = "Quit to launcher"},
   };
-  const MenuPanel panel = draw_panel(590, MAIN_ITEM_COUNT * MENU_ROW_STEP,
+  /* Achievements has no row until the game is identified. */
+  MenuRow shown[MAIN_ITEM_COUNT];
+  int count = 0, selected = 0;
+  for (int item = 0; item < MAIN_ITEM_COUNT; ++item) {
+    if (item == MAIN_ACHIEVEMENTS && !main_item_available(item)) continue;
+    if (item == menu->selection[MENU_MAIN]) selected = count;
+    shown[count++] = rows[item];
+  }
+  const MenuPanel panel = draw_panel(590, count * MENU_ROW_STEP,
                                      "DraStic Quick Menu", NULL);
-  draw_rows(panel, menu->selection[MENU_MAIN], rows, MAIN_ITEM_COUNT);
+  draw_rows(panel, selected, shown, count);
   draw_status(menu, panel);
 }
 
@@ -867,6 +879,88 @@ static void render_cheats(DrasticIngameMenu *menu) {
     }
   }
   draw_status(menu, panel);
+}
+
+static void render_achievements(DrasticIngameMenu *menu) {
+  enum { MAX_VISIBLE = 10, HEADER_HEIGHT = 36, DETAILS_HEIGHT = 222,
+         COLUMN_GAP = 16 };
+  const DrasticCheevoList *list = menu->achievements;
+  const bool portrait = ui_is_portrait();
+  const int selected = menu->selection[MENU_ACHIEVEMENTS];
+  const int visible = list->count < MAX_VISIBLE ? list->count : MAX_VISIBLE;
+  int scroll = menu->scroll[MENU_ACHIEVEMENTS];
+  if (selected < scroll) scroll = selected;
+  if (selected >= scroll + visible) scroll = selected - visible + 1;
+  scroll = clamp_int(scroll, 0, list->count - visible);
+  menu->scroll[MENU_ACHIEVEMENTS] = scroll;
+
+  const int list_height = visible * MENU_ROW_STEP;
+  const int body_height = portrait ? list_height + COLUMN_GAP + DETAILS_HEIGHT :
+      (list_height < DETAILS_HEIGHT ? DETAILS_HEIGHT : list_height);
+  const MenuPanel panel = draw_panel(1060, HEADER_HEIGHT + body_height,
+                                     "Achievements", "B  Back");
+  const int x = panel.x + MENU_PADDING;
+  const int width = panel.width - 2 * MENU_PADDING;
+  const int header_y = panel.y + MENU_HEADER_HEIGHT;
+  char player[112], progress[96];
+  snprintf(player, sizeof(player), "%s  ·  %u points", list->player,
+           list->player_points);
+  snprintf(progress, sizeof(progress), "%u / %u unlocked  ·  %u / %u points",
+           list->unlocked, (unsigned)list->count, list->points_unlocked,
+           list->points);
+  const int progress_width = overlay_text_width(OVERLAY_TEXT_SMALL, progress);
+  overlay_draw_text_clipped(x, header_y, width - progress_width - 20,
+                            OVERLAY_TEXT_SMALL, COLOR_MUTED, player);
+  overlay_draw_text_right(x + width, header_y, OVERLAY_TEXT_SMALL, COLOR_VALUE,
+                          progress);
+
+  const int y = header_y + HEADER_HEIGHT;
+  const int list_width = portrait ? width : 596;
+  const int rows_width = list_width - (list->count > visible ? 10 : 0);
+  for (int i = 0; i < visible; ++i) {
+    const DrasticCheevo *cheevo = &list->cheevos[scroll + i];
+    draw_row(x, y + i * MENU_ROW_STEP, rows_width, scroll + i == selected,
+             (MenuRow){.label = cheevo->title,
+                       .value = cheevo->unlocked ? "Unlocked" :
+                           cheevo->progress[0] ? cheevo->progress : "Locked"});
+  }
+  if (list->count > visible) {
+    const int track_height = list_height - 4;
+    const int thumb = clamp_int(track_height * visible / list->count, 14,
+                                track_height);
+    const int top = y + (track_height - thumb) * scroll /
+                            (list->count - visible);
+    overlay_fill_round_rect(x + list_width - 4, y, 4, track_height, 2, COLOR_PANEL_ALT);
+    overlay_fill_round_rect(x + list_width - 4, top, 4, thumb, 2, COLOR_FRAME);
+  }
+
+  const int detail_x = portrait ? x : x + list_width + COLUMN_GAP;
+  const int detail_y = portrait ? y + list_height + COLUMN_GAP : y;
+  const int detail_width = portrait ? width : width - list_width - COLUMN_GAP;
+  const int detail_height = portrait ? DETAILS_HEIGHT : body_height - 4;
+  overlay_fill_round_rect(detail_x, detail_y, detail_width, detail_height,
+                          12, COLOR_PANEL_ALT);
+  const int content_x = detail_x + 18;
+  const int content_width = detail_width - 36;
+  if (!list->count) {
+    overlay_draw_wrapped(content_x, detail_y + 17, content_width, 3,
+                         OVERLAY_TEXT_SMALL, COLOR_MUTED,
+                         "This game has no achievements.");
+    return;
+  }
+  const DrasticCheevo *cheevo = &list->cheevos[selected];
+  overlay_draw_wrapped(content_x, detail_y + 17, content_width, 2,
+                       OVERLAY_TEXT_BODY, COLOR_TEXT, cheevo->title);
+  char state[80];
+  snprintf(state, sizeof(state), "%u point%s  ·  %s", cheevo->points,
+           cheevo->points == 1 ? "" : "s",
+           cheevo->unlocked ? "Unlocked" : "Locked");
+  overlay_draw_text(content_x, detail_y + 80, OVERLAY_TEXT_SMALL,
+                    cheevo->unlocked ? COLOR_GOOD : COLOR_ACCENT, state);
+  overlay_draw_wrapped(content_x, detail_y + 111, content_width,
+                       (detail_height - 126) /
+                           overlay_text_height(OVERLAY_TEXT_SMALL),
+                       OVERLAY_TEXT_SMALL, COLOR_TEXT, cheevo->description);
 }
 
 static const char *layout_label(DrasticLayoutMode layout) {
@@ -1326,6 +1420,7 @@ static void render_menu(DrasticIngameMenu *menu) {
   switch (menu->page) {
     case MENU_STATES: render_states(menu); break;
     case MENU_CHEATS: render_cheats(menu); break;
+    case MENU_ACHIEVEMENTS: render_achievements(menu); break;
     case MENU_DISPLAY: render_display(menu); break;
     case MENU_FILTER_PICKER: render_filter_picker(menu); break;
     case MENU_BACKGROUND_PICKER:
@@ -1350,6 +1445,11 @@ static void select_page(DrasticIngameMenu *menu, enum MenuPage page) {
     refresh_snapshot(menu);
   } else if (page == MENU_CHEATS) {
     refresh_cheats(menu);
+  } else if (page == MENU_ACHIEVEMENTS) {
+    free(menu->achievements);
+    menu->achievements = drastic_cheevos_list();
+    menu->selection[page] = 0;
+    if (!menu->achievements) menu->page = MENU_MAIN;
   }
 }
 
@@ -1394,6 +1494,7 @@ static void update_main(DrasticIngameMenu *menu, u64 pressed) {
       break;
     case MAIN_STATES: select_page(menu, MENU_STATES); break;
     case MAIN_CHEATS: select_page(menu, MENU_CHEATS); break;
+    case MAIN_ACHIEVEMENTS: select_page(menu, MENU_ACHIEVEMENTS); break;
     case MAIN_DISPLAY: select_page(menu, MENU_DISPLAY); break;
     case MAIN_EMULATION: select_page(menu, MENU_EMULATION); break;
     case MAIN_AUDIO_INPUT: select_page(menu, MENU_AUDIO_INPUT); break;
@@ -1413,8 +1514,10 @@ static void update_main(DrasticIngameMenu *menu, u64 pressed) {
     }
 #endif
     case MAIN_RESET:
-      if (menu->core.reset_ds)
+      if (menu->core.reset_ds) {
         menu->core.reset_ds(menu->core.env, menu->core.clazz);
+        drastic_cheevos_reset();
+      }
       drastic_menu_close(menu, true);
       break;
     case MAIN_QUIT:
@@ -1444,12 +1547,17 @@ static void update_states(DrasticIngameMenu *menu, u64 pressed) {
   if ((pressed & HidNpadButton_A) && menu->core.load_state) {
     const int result = menu->core.load_state(menu->core.env, menu->core.clazz,
                                              slot);
-    if (result) drastic_menu_close(menu, true);
-    else set_status(menu, "This slot could not be loaded");
+    if (result) {
+      drastic_cheevos_state_loaded(slot);
+      drastic_menu_close(menu, true);
+    } else {
+      set_status(menu, "This slot could not be loaded");
+    }
   }
   if ((pressed & HidNpadButton_X) && menu->core.save_state) {
     const int result = menu->core.save_state(menu->core.env, menu->core.clazz,
                                              slot, 1);
+    if (result) drastic_cheevos_state_saved(slot);
     menu->pending_snapshot = result != 0;
     set_status(menu, result ? "Save-state requested" :
                               "This slot could not be saved");
@@ -1523,6 +1631,12 @@ static void update_cheats(DrasticIngameMenu *menu, u64 pressed) {
     refresh_cheats(menu);
     set_status(menu, "Custom cheat deleted");
   }
+}
+
+static void update_achievements(DrasticIngameMenu *menu, u64 pressed) {
+  if (menu->achievements->count)
+    navigate_list(menu, menu->achievements->count, pressed);
+  if (pressed & HidNpadButton_B) select_page(menu, MENU_MAIN);
 }
 
 static const char *layout_value(DrasticLayoutMode layout) {
@@ -2141,6 +2255,7 @@ DrasticIngameMenu *drastic_menu_create(DrasticRuntimeConfig *config,
 void drastic_menu_destroy(DrasticIngameMenu *menu) {
   if (!menu) return;
   free_cheats(menu);
+  free(menu->achievements);
   free(menu->backgrounds);
   drastic_background_loader_destroy(menu->background_loader);
   drastic_background_image_release(menu->background_backup_image);
@@ -2227,6 +2342,7 @@ void drastic_menu_update(DrasticIngameMenu *menu, u64 held, u64 pressed,
   switch (menu->page) {
     case MENU_STATES: update_states(menu, pressed); break;
     case MENU_CHEATS: update_cheats(menu, pressed); break;
+    case MENU_ACHIEVEMENTS: update_achievements(menu, pressed); break;
     case MENU_DISPLAY: update_display(menu, pressed); break;
     case MENU_FILTER_PICKER: update_filter_picker(menu, pressed); break;
     case MENU_BACKGROUND_PICKER: update_background_picker(menu, pressed); break;

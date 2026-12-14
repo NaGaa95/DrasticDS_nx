@@ -36,6 +36,7 @@
 #include "forwarder.h"
 #include "launcher_update.h"
 #include "localization.h"
+#include "retroachievements.h"
 #include "ui_kit.h"
 #include "SwitchStorage.h"
 #include "ui_audio.h"
@@ -376,6 +377,26 @@ static bool normalizeLsfgStore(Store &store) {
   return changed;
 }
 
+static const char *const RA_SWITCHES[][2]={
+  {"Achievements/Enabled","false"},{"Achievements/Notifications","true"},{"Achievements/Indicators","true"},
+  {"Achievements/Leaderboards","false"},{"Achievements/Encore","false"},
+};
+
+static bool retroAchievementsLoggedIn() {
+  return storeGet(g_global,"Achievements/Username","")[0]&&
+         storeGet(g_global,"Achievements/Token","")[0];
+}
+
+// The account and its settings are the same for every game.
+static void applyGlobalRetroAchievementsSettings(Store &effective) {
+  storeRemovePrefix(effective,"Achievements/");
+  for(const auto &entry:RA_SWITCHES)
+    storeSet(effective,entry[0],storeGet(g_global,entry[0],entry[1]));
+  for(const char *key:{"Achievements/Username","Achievements/Token"})
+    storeSet(effective,key,storeGet(g_global,key,""));
+  if(!retroAchievementsLoggedIn()) storeSet(effective,"Achievements/Enabled","false");
+}
+
 static bool recoverAtomicFile(const std::string &path) {
   const std::string tmp = path + ".tmp";
   const std::string old = path + ".old";
@@ -431,6 +452,16 @@ static bool storeSave(Store &s, const char *path) {
   std::string text = "# DrasticDS_nx launcher\n";
   for (auto &e : s.kv) text += e.k + " = " + e.v + "\n";
   return writeAtomicText(path, text);
+}
+
+static bool saveRetroAchievementsSettings() {
+  if(!storeSave(g_global,LAUNCHER_INI)) return false;
+  // The last launch's configuration has the account too.
+  if(!regularFileExists(EMU_INI)) return true;
+  Store emulatorConfig;
+  storeLoad(emulatorConfig,EMU_INI);
+  applyGlobalRetroAchievementsSettings(emulatorConfig);
+  return storeSave(emulatorConfig,EMU_INI);
 }
 
 static bool migrateFastForwardProfiles() {
@@ -5843,6 +5874,100 @@ static void libraryStorageScreen() {
   }
 }
 
+static void retroAchievementsSignIn() {
+  if(!g_griddbReady){
+    modalMessageStatic("RetroAchievements",{"The network service is unavailable.","Check the Switch internet connection and try again."});
+    return;
+  }
+  char username[96]{},password[192]{};
+  const std::string previous=storeGet(g_global,"Achievements/Username","");
+  if(!promptTextMode(tr("RetroAchievements username"),previous.c_str(),username,sizeof(username),false,false,
+                     "Sign in to enable Casual achievements.","Username")) return;
+  RetroAchievementsLoginResponse response;
+  RetroAchievementsLoginResult result=RetroAchievementsLoginResult::Cancelled;
+  if(promptTextMode(tr("RetroAchievements password"),"",password,sizeof(password),true,false,
+                    "Only a token is stored, never the password.","Password")){
+    std::atomic_bool cancel{false};
+    runBusyTask("RetroAchievements",uiText("Signing in to RetroAchievements..."),
+                [&]{ result=retroAchievementsLoginWithPassword(trim(username),password,response,cancel); },&cancel);
+  }
+  retroAchievementsClearSecret(password,sizeof(password));
+  if(result==RetroAchievementsLoginResult::Cancelled) return;
+  if(result==RetroAchievementsLoginResult::Success&&
+     (response.username+response.token).find_first_of("\r\n")!=std::string::npos){
+    result=RetroAchievementsLoginResult::InvalidResponse;
+    response.error="RetroAchievements returned an invalid login response.";
+  }
+  if(result!=RetroAchievementsLoginResult::Success){
+    modalMessage(tr("RetroAchievements sign-in failed"),{uiText(response.error.c_str())});
+    return;
+  }
+  storeSet(g_global,"Achievements/Username",response.username.c_str());
+  storeSet(g_global,"Achievements/Token",response.token.c_str());
+  storeSet(g_global,"Achievements/Enabled","true");
+  if(!saveRetroAchievementsSettings()){
+    modalMessageStatic("RetroAchievements",{"Signed in, but the settings could not be saved."});
+    return;
+  }
+  modalMessage(tr("RetroAchievements"),{uiText("Signed in as ")+response.username+".",
+               uiText("Achievements will activate the next time a game starts.")});
+}
+
+static void retroAchievementsScreen() {
+  enum { RA_ENABLED,RA_NOTIFICATIONS,RA_INDICATORS,RA_LEADERBOARDS,RA_ENCORE,RA_SIGN_IN,RA_SIGN_OUT,RA_ROW_COUNT };
+  static const char *labels[]={"Achievements","Notifications","Progress and challenge indicators","Leaderboards","Encore mode",
+                               "Sign in","Sign out"};
+  static const char *help[]={
+    "Unlocks achievements while you play. They are in Casual mode, as the emulator has savestates and cheats. Requires a RetroAchievements account and an internet connection.",
+    "Shows a pop-up when a game's achievements are loaded, when you unlock one, and when the connection to the server is lost.",
+    "Shows how far an achievement is when it makes progress, and the challenges that are running.",
+    "Shows when a leaderboard attempt starts, fails or ends, and its result. The server takes no scores in Casual mode, so none are sent.",
+    "Lets you earn achievements again that you have already unlocked."};
+  static int sel=0;
+  const SettingsPage open;
+  const auto isOn=[&](int index){ return !strcmp(storeGet(g_global,RA_SWITCHES[index][0],RA_SWITCHES[index][1]),"true"); };
+  const auto row=[&](int index){
+    const bool loggedIn=retroAchievementsLoggedIn();
+    ui::Row item;
+    item.label=tr(index==RA_SIGN_IN&&loggedIn?"Change account":labels[index]);
+    if(index<=RA_ENCORE){ item.kind=ui::Row::Toggle; item.on=isOn(index)&&(index!=RA_ENABLED||loggedIn); }
+    else if(index==RA_SIGN_IN){ item.kind=ui::Row::Opens; item.value=loggedIn?storeGet(g_global,"Achievements/Username",""):tr("Not signed in"); }
+    else item.enabled=loggedIn;
+    return item;
+  };
+  const auto activate=[&]{
+    if(sel==RA_SIGN_IN||(sel==RA_ENABLED&&!retroAchievementsLoggedIn())) retroAchievementsSignIn();
+    else if(sel<=RA_ENCORE){ storeSet(g_global,RA_SWITCHES[sel][0],isOn(sel)?"false":"true"); saveRetroAchievementsSettings(); }
+    else if(confirmBoxStatic("Sign out of RetroAchievements?",{
+              "The saved account token will be removed.","Achievements will be disabled."},"Sign out")){
+      for(const char *key:{"Achievements/Enabled","Achievements/Username","Achievements/Token"}) storeRemove(g_global,key);
+      saveRetroAchievementsSettings();
+      sel=RA_SIGN_IN;
+    }
+  };
+  ui::List list;
+  const PageScope page([&]{
+    list.Layout(drawPageFrame(uiText("RetroAchievements")),RA_ROW_COUNT,{{0,""},{RA_SIGN_IN,tr("Account")}},g_rail!=nullptr);
+    drawRows(list,sel,row);
+  });
+  for(;;){
+    if(!beginUiFrame()||railLeaving()) return;
+    SDL_Event event; navRepeat();
+    while(pollUiEvent(event)){
+      const RowInput input=rowInput(event,list,RA_ROW_COUNT,sel,row);
+      if(input.kind==RowInput::Back) return;
+      if(input.kind==RowInput::Choose) activate();
+      else if(input.kind==RowInput::Button&&input.value==BTN_X&&sel<=RA_ENCORE)
+        showHelpCard("RetroAchievements",labels[sel],"Online achievements",help[sel],
+                     tr(row(sel).on?"On":"Off"),"Global settings");
+    }
+    g_page();
+    if(sel<=RA_ENCORE) drawPageHints({{"A","Change"},{"X","Info"},{"B","Back"}});
+    else drawPageHints({{"A","Select"},{"B","Back"}});
+    drawFadeIn(); presentUi(); waitForNextUiFrame();
+  }
+}
+
 static void runSettingsRoot(SDL_GameController *pad, const char *ctx) {
   struct Page { ui::Icon icon; const char *label; int screen; std::function<void()> open; };
   const bool global=!(ctx&&*ctx);
@@ -5852,6 +5977,7 @@ static void runSettingsRoot(SDL_GameController *pad, const char *ctx) {
   if(global){
     pages.push_back({ui::Icon::Brush,"Launcher",-1,launcherSettingsScreen});
     pages.push_back({ui::Icon::Folder,"Library & storage",-1,libraryStorageScreen});
+    pages.push_back({ui::Icon::Cup,"RetroAchievements",-1,retroAchievementsScreen});
   }
   for(int screen:{SCR_FRAMEGEN,SCR_EMU,SCR_GRAPHICS,SCR_AUDIO,SCR_NETWORK,SCR_CONTROLLER})
     pages.push_back({icons[screen],g_screens[screen].title,screen,[=]{ runSettings(screen,pad,ctx); }});
@@ -5869,6 +5995,10 @@ static void runSettingsRoot(SDL_GameController *pad, const char *ctx) {
     else if(page.icon==ui::Icon::Brush)
       showHelpCard("Settings",page.label,"Launcher appearance",
                    "Changes the SDL launcher's orientation, library grid, labels, animations, and sounds.",
+                   nullptr,"Settings category");
+    else if(page.icon==ui::Icon::Cup)
+      showHelpCard("Settings",page.label,"Online achievements",
+                   "Signs in to RetroAchievements and controls Casual achievements, their notifications and indicators. Account credentials are stored as a reusable token after sign-in.",
                    nullptr,"Settings category");
     else
       showHelpCard("Settings",page.label,"Game and file management",
@@ -7899,6 +8029,7 @@ int main(int argc, char **argv){
           storeSet(effective,entry.k.c_str(),entry.v.c_str());
     }
     normalizeLsfgStore(effective);
+    applyGlobalRetroAchievementsSettings(effective);
     retireDSLogoBackground(effective);
     normalizeCpuThreads(effective);
     /* Renderer remains a per-game option. The unified host reads this merged

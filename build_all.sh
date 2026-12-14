@@ -215,7 +215,8 @@ make -C "$APP" clean >/dev/null
   --input "$ASSETS/game_database.xml" \
   --output "$ROMFS_STAGE/res/game_database.xml"
 cp -f "$BUNDLED_CHEAT_SOURCE" "$ROMFS_STAGE/res/usrcheat.dat"
-mkdir -p "$ROMFS_STAGE/licenses/nds-i-cheat-databases"
+mkdir -p "$ROMFS_STAGE/licenses/nds-i-cheat-databases" "$ROMFS_STAGE/licenses/rcheevos"
+cp -f "$APP/third_party/rcheevos/LICENSE" "$ROMFS_STAGE/licenses/rcheevos/LICENSE"
 cp -f "$BUNDLED_CHEAT_LICENSE/NOTICE.md" \
   "$ROMFS_STAGE/licenses/nds-i-cheat-databases/NOTICE.md"
 cp -f "$BUNDLED_CHEAT_LICENSE/COPYING" \

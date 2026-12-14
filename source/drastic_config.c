@@ -211,6 +211,11 @@ void drastic_config_load(DrasticRuntimeConfig *config) {
   config->vibration = prefs_get_bool("Wrapper/Vibration", true);
   config->motion = prefs_get_bool("Wrapper/Motion", true);
   config->lua_enabled = prefs_get_bool("Drastic/LuaEnabled", true);
+  config->achievements = prefs_get_bool("Achievements/Enabled", false);
+  config->achievement_popups = prefs_get_bool("Achievements/Notifications", true);
+  config->achievement_indicators = prefs_get_bool("Achievements/Indicators", true);
+  config->achievement_leaderboards = prefs_get_bool("Achievements/Leaderboards", false);
+  config->achievement_encore = prefs_get_bool("Achievements/Encore", false);
   config->stylus_mode = read_stylus_mode();
   config->mouse_stylus = prefs_get_bool("Wrapper/MouseStylus", true);
   config->motion_stylus_sensitivity = clamp_int(

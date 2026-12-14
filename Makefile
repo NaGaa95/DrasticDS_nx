@@ -32,6 +32,9 @@ DEKO_LIBS := $(DEKO_DEPS)/lsfg/liblsfg.a \
 			 $(DEKO_DEPS)/lsfg/liblsfg_spirv_cross.a \
 			 $(DEKO_DEPS)/uam-generated/uam_isolated.o
 INCLUDES += third_party/lsfg-deko3d/include $(DEKO_DEPS)/lsfg/include
+RCHEEVOS := third_party/rcheevos
+SOURCES += $(RCHEEVOS)/src $(RCHEEVOS)/src/rapi $(RCHEEVOS)/src/rcheevos $(RCHEEVOS)/src/rhash
+INCLUDES += $(RCHEEVOS)/include $(RCHEEVOS)/src
 
 #---------------------------------------------------------------------------------
 # options for code generation
@@ -39,7 +42,10 @@ INCLUDES += third_party/lsfg-deko3d/include $(DEKO_DEPS)/lsfg/include
 ARCH	:=	-march=armv8-a+crc+crypto -mtune=cortex-a57 -mtp=soft -fPIE
 OPTIMIZATION := -O3 -flto=auto
 
-DEFINES	:=	-D__SWITCH__
+DEFINES	:=	-D__SWITCH__ -DDRASTIC_NX_VERSION='"$(APP_VERSION)"'
+# drastic_cheevos.c does the locking, and only .nds files are identified.
+DEFINES	+=	-DRC_NO_THREADS -DRC_CLIENT_SUPPORTS_HASH \
+			-DRC_HASH_NO_DISC -DRC_HASH_NO_ENCRYPTED -DRC_HASH_NO_ZIP
 
 # --- unified renderer host --------------------------------------------------
 # The Horizon Mesa SDK provides native NVC0 OpenGL, Zink-on-NVK and loaderless
@@ -82,7 +88,7 @@ STORAGE_LIBS := $(STORAGE_BUILD)/_deps/libsmb2-build/lib/libsmb2.a \
 LIBDIRS	:= $(MESA_SDK) $(PORTLIBS) $(LIBNX)
 LIBS	:= -Wl,-u,vk_icdGetInstanceProcAddr \
 		-Wl,-u,vk_icdNegotiateLoaderICDInterfaceVersion -pthread \
-		-Wl,--start-group $(STORAGE_LIBS) $(DEKO_LIBS) -lminizip \
+		-Wl,--start-group $(STORAGE_LIBS) $(DEKO_LIBS) -lminizip -lcurl \
 		-l:libGLESv2.a -l:libEGL.a -l:libvulkan.a -l:libglapi.a \
 		-l:libmesa_util_c11.a -l:libblake3.a -l:libmesa_util.a \
 		-l:libmesa_util_simd.a -l:libxmlconfig.a \

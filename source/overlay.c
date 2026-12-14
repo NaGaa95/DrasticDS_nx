@@ -47,6 +47,7 @@ static uint64_t g_hud_generation = UINT64_MAX;
 static int g_hud_show_fps = -1;
 static int g_hud_fps_tenth = -2;
 static int g_hud_fast_forward = -1;
+static unsigned g_hud_extra_version;
 
 static int clamp_int(int value, int minimum, int maximum) {
   if (value < minimum) return minimum;
@@ -130,14 +131,15 @@ void overlay_hide(void) {
   }
 }
 
-void overlay_draw_hud(bool show_fps, float fps, bool fast_forward) {
+void overlay_draw_hud(bool show_fps, float fps, bool fast_forward,
+                      unsigned extra_version, void (*extra)(void)) {
   int fps_tenth = -1;
   if (fps > 0.0f) {
     fps_tenth = (int)(fps * 10.0f + 0.5f);
     if (fps_tenth > 9999) fps_tenth = 9999;
   }
 
-  if (!show_fps && !fast_forward) {
+  if (!show_fps && !fast_forward && !extra_version) {
     overlay_hide();
     g_hud_show_fps = 0;
     g_hud_fast_forward = 0;
@@ -149,6 +151,7 @@ void overlay_draw_hud(bool show_fps, float fps, bool fast_forward) {
   if (g_frame.visible && g_hud_generation == g_frame.generation &&
       g_hud_show_fps == (int)show_fps &&
       g_hud_fast_forward == (int)fast_forward &&
+      g_hud_extra_version == extra_version &&
       g_hud_fps_tenth == fps_tenth)
     return;
 
@@ -185,9 +188,11 @@ void overlay_draw_hud(bool show_fps, float fps, bool fast_forward) {
     overlay_draw_text(right - width + 16, top + 6, OVERLAY_TEXT_SMALL,
                       text, label);
   }
+  if (extra_version) extra();
   overlay_finish();
   g_hud_show_fps = show_fps;
   g_hud_fast_forward = fast_forward;
+  g_hud_extra_version = extra_version;
   g_hud_fps_tenth = fps_tenth;
   g_hud_generation = g_frame.generation;
 }

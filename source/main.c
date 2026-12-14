@@ -15,6 +15,9 @@
 
 #include "config.h"
 #include "archive_loader.h"
+#include "core_patch.h"
+#include "drastic_cheevos.h"
+#include "drastic_frame.h"
 #include "drastic_compat.h"
 #include "drastic_config.h"
 #include "drastic_jit.h"
@@ -568,7 +571,9 @@ static void update_runtime_hud(RuntimeHud *hud,
       hud->window_frames = 0;
     }
   }
-  overlay_draw_hud(config->show_fps, hud->fps, controls->fast_forward);
+  overlay_draw_hud(config->show_fps, hud->fps, controls->fast_forward,
+                   drastic_cheevos_popup_version(),
+                   drastic_cheevos_draw_popups);
 }
 
 static void load_runtime_controls(RuntimeControls *controls) {
@@ -691,13 +696,15 @@ static int process_input(DrasticRuntimeConfig *config,
   if (pressed & DRASTIC_INPUT_HOTKEY_BIT(
                     DRASTIC_INPUT_HOTKEY_SAVE_STATE)) {
     core.pauseSystem(fake_env, clazz, 1);
-    core.saveState(fake_env, clazz, controls->state_slot, 1);
+    if (core.saveState(fake_env, clazz, controls->state_slot, 1))
+      drastic_cheevos_state_saved(controls->state_slot);
     core.pauseSystem(fake_env, clazz, 0);
   }
   if (pressed & DRASTIC_INPUT_HOTKEY_BIT(
                     DRASTIC_INPUT_HOTKEY_LOAD_STATE)) {
     core.pauseSystem(fake_env, clazz, 1);
-    core.loadState(fake_env, clazz, controls->state_slot);
+    if (core.loadState(fake_env, clazz, controls->state_slot))
+      drastic_cheevos_state_loaded(controls->state_slot);
     core.pauseSystem(fake_env, clazz, 0);
   }
   if (pressed & DRASTIC_INPUT_HOTKEY_BIT(DRASTIC_INPUT_HOTKEY_NEXT_SLOT))
@@ -708,6 +715,7 @@ static int process_input(DrasticRuntimeConfig *config,
   if (pressed & DRASTIC_INPUT_HOTKEY_BIT(DRASTIC_INPUT_HOTKEY_RESET)) {
     core.pauseSystem(fake_env, clazz, 1);
     core.resetDS(fake_env, clazz);
+    drastic_cheevos_reset();
     core.pauseSystem(fake_env, clazz, 0);
   }
   if (pressed & DRASTIC_INPUT_HOTKEY_BIT(DRASTIC_INPUT_HOTKEY_QUIT))
@@ -911,6 +919,10 @@ int main(void) {
   if (drastic_renderer_is_deko3d() && !drastic_native_frame_install(&emu_mod))
     fatal_error("Unsupported Drastic ARM64 native framebuffer layout.\n"
                 "Deko3D requires r2.6.0.4a build 109.");
+  core_patch_begin(&emu_mod);
+  if (!drastic_frame_install(&emu_mod))
+    fatal_error("Unsupported Drastic ARM64 core function layout.\n"
+                "r2.6.0.4a build 109 is required.");
   if (!configure_core_jit(&emu_mod))
     fatal_error("Unsupported Drastic ARM64 core JIT layout.");
   so_finalize(&emu_mod);
@@ -1032,6 +1044,7 @@ int main(void) {
     .startup_mode = 0,
     .archive = native_archive,
   };
+  drastic_cheevos_init(&runtime, prepared_rom_path);
   const int game_thread_result = core_game_thread_start(&game);
   if (game_thread_result != 0)
     fatal_error("Could not create the Drastic emulation thread (%d).",
@@ -1070,6 +1083,7 @@ int main(void) {
          !__atomic_load_n(&game.finished, __ATOMIC_ACQUIRE)) {
     if (!appletMainLoop()) break;
     if (lifecycle.suspended) {
+      drastic_cheevos_idle();
       svcSleepThread(16 * 1000 * 1000LL);
       continue;
     }
@@ -1085,6 +1099,7 @@ int main(void) {
       drastic_input_sampler_read(input_sampler, &input);
       drastic_menu_update(menu, input.buttons, input.buttons_down,
                           input.left, input.right);
+      drastic_cheevos_idle();
       if (drastic_menu_take_exit_request(menu)) controls.exit_requested = 1;
       if (!drastic_menu_is_open(menu)) {
         /* Overlay changes rebuild DraStic's base config, which intentionally
@@ -1168,6 +1183,7 @@ int main(void) {
   overlay_shutdown();
   drastic_renderer_detach_core();
   shutdown_core(clazz, &game);
+  drastic_cheevos_shutdown();
   /* Stop DraStic-owned Android service workers while their code and any EGL
    * ownership they hold are still valid. hbloader reuses this process for the
    * launcher, so no libdrastic thread may survive the upcoming renderer/SO
