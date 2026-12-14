@@ -98,6 +98,7 @@ static void seed_defaults(void) {
   seed("Wrapper/Vibration", "true");
   seed("Wrapper/Motion", "true");
   seed("Wrapper/AnalogDpad", "true");
+  seed("Wrapper/RightStickButtons", "false");
   seed("Wrapper/AnalogDeadzone", "35");
   seed("Wrapper/StylusMode", "stick");
   seed("Wrapper/MouseStylus", "true");

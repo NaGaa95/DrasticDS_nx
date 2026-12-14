@@ -407,6 +407,7 @@ static u64 buttons_for_combo(const char *combo) {
 }
 
 static int analog_dpad_enabled;
+static int right_stick_buttons_enabled;
 static int analog_dpad_deadzone;
 
 static void load_bindings(void) {
@@ -414,6 +415,8 @@ static void load_bindings(void) {
     bindings[index].switch_mask = button_for_token(
         prefs_get_string(bindings[index].key, bindings[index].fallback));
   analog_dpad_enabled = prefs_get_bool("Wrapper/AnalogDpad", true);
+  right_stick_buttons_enabled =
+      prefs_get_bool("Wrapper/RightStickButtons", false);
   int percent = prefs_get_int("Wrapper/AnalogDeadzone", 35);
   if (percent < 5) percent = 5;
   if (percent > 80) percent = 80;
@@ -653,6 +656,7 @@ static void configure_input_sampler(DrasticInputSamplerConfig *config,
     config->bindings[index].ds_mask = bindings[index].ds_mask;
   }
   config->analog_dpad = analog_dpad_enabled;
+  config->right_stick_buttons = right_stick_buttons_enabled;
   config->analog_deadzone = analog_dpad_deadzone;
   config->hotkeys[DRASTIC_INPUT_HOTKEY_MENU] = controls->hotkeys.menu;
   config->hotkeys[DRASTIC_INPUT_HOTKEY_FAST_FORWARD] =

@@ -42,6 +42,7 @@ typedef struct {
   DrasticInputBinding bindings[DRASTIC_INPUT_MAX_BINDINGS];
   int binding_count;
   int analog_dpad;
+  int right_stick_buttons; /* it presses X, A, B and Y by their place */
   int analog_deadzone;
   u64 hotkeys[DRASTIC_INPUT_HOTKEY_COUNT];
   u64 analog_touch_button;

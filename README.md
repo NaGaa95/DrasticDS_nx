@@ -66,7 +66,8 @@ and bundled application resources on demand:
 * **ZR** — fast-forward; hold/toggle behavior is configurable.
 * **ZL** — swap the DS screens.
 * **Touch screen** — stylus input on the displayed bottom DS screen.
-* **Right Stick + R-Stick** — docked-mode analog stylus and touch press.
+* **Right Stick + R-Stick** — docked-mode analog stylus and touch press. The
+  stick can press A, B, X and Y instead under **Settings > Controller**.
 * **L-Stick** — Drastic white-noise microphone input when the simulated source
   is selected.
 * **L + R + Minus + Y / X** — save/load the current state slot.
