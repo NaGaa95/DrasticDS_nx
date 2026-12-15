@@ -114,7 +114,8 @@ manager, and HOME-menu shortcut creation. The Classic interface uses the same
 navigation and artwork design as the NetherSX2 and Dolphin NX launchers.
 
 The library opens on **Recent**, with a scrolling row of games ordered by last
-launch. **All games** and **Favorites** use the configured cover grid. Press
+launch, or on the tab chosen in **Settings > Launcher > Start page**.
+**All games** and **Favorites** use the configured cover grid. Press
 **L / R** to change tabs and **ZL / ZR** to page through games. **Up** from the
 top row focuses the tab bar and its settings icon. **A** launches the selected
 game; **Y** opens its game menu, where favorites can be toggled. Tabs, covers,

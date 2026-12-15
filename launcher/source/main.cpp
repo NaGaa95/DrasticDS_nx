@@ -622,6 +622,7 @@ static const Choice C_stylusMode[] = { {"Off","off"},
                                        {"Motion controls","motion"} };
 static const Choice C_gridColumns[] = { {"3","3"}, {"4","4"}, {"5","5"}, {"6","6"}, {"7","7"}, {"8","8"} };
 static const Choice C_gridRows[] = { {"1","1"}, {"2","2"}, {"3","3"} };
+static const Choice C_startPage[] = { {"Recent","recent"}, {"All games","all"}, {"Favorites","favorites"} };
 static const Choice C_uiLanguage[] = { {"System","system"}, {"English","en"}, {"Français","fr"},
                                        {"Deutsch","de"}, {"Español","es"}, {"Italiano","it"},
                                        {"Português","pt"}, {"简体中文","zh-Hans"},
@@ -748,6 +749,7 @@ static const Opt S_firmware[] = {
 static const Opt S_launcher[] = {
   O_CHOICE("Language",          "Wrapper/Language",       C_uiLanguage,    "system"),
   O_CHOICE("Launcher rotation", "Wrapper/LauncherRotation", C_rotation,       "0"),
+  O_CHOICE("Start page",        "Wrapper/StartPage",      C_startPage,     "recent"),
   O_CHOICE("Games per row",     "Wrapper/GridColumns",    C_gridColumns,   "6"),
   O_CHOICE("Rows per page",     "Wrapper/GridRows",       C_gridRows,      "2"),
   O_CHOICE("Show game titles",  "Wrapper/ShowGameTitles", C_bool,          "true"),
@@ -921,6 +923,8 @@ static const SettingHelpEntry SETTING_HELP[] = {
 
   {"Wrapper/LauncherRotation", "Launcher orientation",
    "Rotates the complete SDL launcher by 0, 90, 180, or 270 degrees. The 90 and 270 degree modes use the portrait layout. Touch follows the displayed interface, while D-Pad and stick navigation keep their normal physical directions."},
+  {"Wrapper/StartPage", "Library layout",
+   "Chooses the tab the launcher opens on. The game you played last is selected."},
   {"Wrapper/GridColumns", "Library layout",
    "Sets how many game covers are displayed across each library row. More columns make each cover smaller."},
   {"Wrapper/GridRows", "Library layout",
@@ -1885,7 +1889,10 @@ static void loadLibraryOrganization(){
     const char *id=storeGet(g_global,("Library/Favorite"+std::to_string(index)).c_str(),"");
     if(*id) g_favorites.insert(id);
   }
-  g_libraryView=LibraryView::Recent;
+  const char *start=storeGet(g_global,"Wrapper/StartPage","recent");
+  g_libraryView=!strcmp(start,"all")?LibraryView::All:!strcmp(start,"favorites")?LibraryView::Favorites:LibraryView::Recent;
+  g_libraryTabOpen={0,0,0};
+  g_libraryTabOpen[(int)g_libraryView]=1;
 }
 static void saveLibraryOrganization(){
   storeRemovePrefix(g_global,"Library/Favorite");
@@ -1897,6 +1904,13 @@ static void saveLibraryOrganization(){
 }
 static Game *visibleGame(int index){
   return index>=0&&index<(int)g_visibleGames.size()?g_visibleGames[index]:nullptr;
+}
+// Where the cursor starts: on the game played last.
+static int lastPlayedIndex(){
+  int best=0;
+  for(int index=1;index<(int)g_visibleGames.size();index++)
+    if(g_visibleGames[index]->played>g_visibleGames[best]->played) best=index;
+  return best;
 }
 static int visibleIndexForKey(const std::string &key){
   for(int i=0;i<(int)g_visibleGames.size();i++) if(g_visibleGames[i]->key==key) return i;
@@ -1948,7 +1962,7 @@ static bool launcherOnlyWrapperKey(const std::string &key) {
     "Wrapper/Theme","Wrapper/Language","Wrapper/LauncherRotation",
     "Wrapper/GridColumns","Wrapper/GridRows","Wrapper/ShowGameTitles",
     "Wrapper/ShowRegionFlags","Wrapper/ShowCustomSettingsBadges",
-    "Wrapper/UiAnimations","Wrapper/CheckUpdatesAtBoot",
+    "Wrapper/UiAnimations","Wrapper/CheckUpdatesAtBoot","Wrapper/StartPage",
     "Wrapper/InstalledReleaseTag","Wrapper/SortMode","Wrapper/PlaySeq"
   };
   return std::any_of(std::begin(keys),std::end(keys),[&](const char *candidate){return key==candidate;});
@@ -7891,7 +7905,7 @@ int main(int argc, char **argv){
       if(keepLibrarySelection&&sel>=0&&sel<(int)g_visibleGames.size())
         selectedKey=g_visibleGames[sel]->key;
       pumpGameScan();
-      if(selectedKey.empty()) sel=keepLibrarySelection?sel:0;
+      if(selectedKey.empty()) sel=keepLibrarySelection?sel:lastPlayedIndex();
       else{
         sel=0;
         for(size_t index=0;index<g_visibleGames.size();index++)
