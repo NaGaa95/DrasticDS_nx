@@ -5525,10 +5525,14 @@ static std::string launcherUpdateStatusText() {
   return uiText("Installed")+" "+installedReleaseTag();
 }
 
+// A tap on the Check for Updates button arrives as this made-up controller button.
+static constexpr int UPDATE_BUTTON_TAP=SDL_CONTROLLER_BUTTON_MAX;
+
 static void launcherSettingsScreen() {
   static int sel=0;
   const int optionCount=(int)(sizeof(S_launcher)/sizeof(Opt));
-  const int updateRow=optionCount,keyRow=optionCount+1,count=optionCount+2;
+  // Check for Updates is a button below the rows.
+  const int keyRow=optionCount,updateRow=optionCount+1,count=optionCount+2;
   bool changed=false;
   auto applyChange=[&](){
     changed=true;
@@ -5565,9 +5569,19 @@ static void launcherSettingsScreen() {
                tr(storeGet(g_global,"Wrapper/SteamGridDBKey","")[0]?"Configured":"Not configured");
     return item;
   };
+  SDL_FRect button{};
   const PageScope page([&]{
-    list.Layout(drawPageFrame(uiText("Launcher")),count,{{0,""},{updateRow,""},{keyRow,""}},true);
+    const SDL_FRect panel=drawPageFrame(uiText("Launcher"));
+    constexpr float buttonHeight=58,statusHeight=34;
+    list.Layout({panel.x,panel.y,panel.w,panel.h-buttonHeight-statusHeight-20},keyRow+1);
     drawRows(list,sel,row);
+    const SDL_FRect &rows=list.PanelRect();
+    const float width=std::min(500.f,panel.w-40);
+    button={panel.x+(panel.w-width)/2,rows.y+rows.h+20,width,buttonHeight};
+    const bool selected=sel==updateRow&&!(g_rail&&g_rail->focused);
+    ui::Round(button,14,ui::TILE);
+    ui::Button(button,tr("Check for Updates"),selected);
+    ui::Line({panel.x,button.y+buttonHeight+6,panel.w,statusHeight-6},launcherUpdateStatusText(),17,selected?ui::INK:ui::SOFT,0);
   });
   for(;;){
     if(!beginUiFrame()||railLeaving()){ finish(); return; }
@@ -5576,7 +5590,12 @@ static void launcherSettingsScreen() {
       const RowInput input=rowInput(event,list,count,sel,row);
       if(input.kind==RowInput::Back){ finish(); return; }
       const bool onOption=sel<optionCount;
-      if(input.kind==RowInput::Step&&onOption){ optAdjust(S_launcher[sel],input.value); applyChange(); }
+      if(input.kind==RowInput::Button&&input.value==UPDATE_BUTTON_TAP){
+        sel=updateRow;
+        uiAudioPlay(UiSound::Confirm);
+        runUpdateScreen();
+      }
+      else if(input.kind==RowInput::Step&&onOption){ optAdjust(S_launcher[sel],input.value); applyChange(); }
       else if(input.kind==RowInput::Choose){
         if(sel==updateRow) runUpdateScreen();
         else if(sel==keyRow){
@@ -5608,6 +5627,7 @@ static void launcherSettingsScreen() {
     else if(sel==keyRow&&storeGet(g_global,"Wrapper/SteamGridDBKey","")[0])
       drawPageHints({{"A","Open"},{"X","Info"},{"Y","Reset"},{"B","Back"}});
     else drawPageHints({{"A","Open"},{"X","Info"},{"B","Back"}});
+    g_footHits.push_back({button,UPDATE_BUTTON_TAP});
     drawFadeIn(); presentUi(); waitForNextUiFrame();
   }
 }
