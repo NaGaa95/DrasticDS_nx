@@ -28,6 +28,7 @@ enum {
   ENGINE_DISPCNT = 0x90,
   ENGINE_BLDCNT = 0xa0,
   ENGINE_MASTER_BRIGHT = 0xa6,
+  ENGINE_WINDOW_FLAGS = 0xb4,
   ENGINE_INDEX = 0xb7,
   ENGINE_NO_FRAMEBUFFER = 0xb8,
   ENGINE_NO_BLENDING = 0xb9,     /* with the same line of an earlier picture, which is an option */
@@ -44,10 +45,13 @@ enum {
   SPRITE_Y = 72,
   SPRITE_KIND = 82,
   BG_BYTES = 0xb0,
+  BG_SPAN_X = 0x58, /* clip-span accumulator for a non-wrapping affine layer */
+  BG_SPAN_Y = 0x70,
   BG_CURRENT = 0x90, /* x and y of an affine layer, which every line advances */
   BG_CONTROL = 0x98,
   BG_HOFS = 0x9a,
   BG_AFFINE = 0x9e, /* PA, PC, PB, PD */
+  BG_AFFINE_DIRTY = 0xae,
 
   /* In what the line function gets for engine A. The modes are 0 without a source. */
   CAPTURE_READ_OFFSET = 0x48,
@@ -664,10 +668,40 @@ static uint8_t *lookup_3d_line(const uint8_t *gpu, uint32_t line) {
   return g_flat_line ? (uint8_t *)g_flat_line : g_core.lookup_line(gpu, line);
 }
 
+/* Per-line state that the core's line renderer advances in place. */
+typedef struct {
+  int64_t span_x[2];
+  int64_t span_y[2];
+  int32_t current[2][2];
+  uint8_t affine_dirty[2];
+  uint8_t window_flags;
+} LineState;
+
+static void save_line_state(const uint8_t *engine, LineState *state) {
+  for (unsigned i = 0; i < 2; i++) {
+    const uint8_t *bg = engine + ENGINE_BG + (2 + i) * BG_BYTES;
+    memcpy(&state->span_x[i], bg + BG_SPAN_X, 8);
+    memcpy(&state->span_y[i], bg + BG_SPAN_Y, 8);
+    memcpy(state->current[i], bg + BG_CURRENT, 8);
+    state->affine_dirty[i] = bg[BG_AFFINE_DIRTY];
+  }
+  state->window_flags = engine[ENGINE_WINDOW_FLAGS];
+}
+
+static void restore_line_state(uint8_t *engine, const LineState *state) {
+  for (unsigned i = 0; i < 2; i++) {
+    uint8_t *bg = engine + ENGINE_BG + (2 + i) * BG_BYTES;
+    memcpy(bg + BG_SPAN_X, &state->span_x[i], 8);
+    memcpy(bg + BG_SPAN_Y, &state->span_y[i], 8);
+    memcpy(bg + BG_CURRENT, state->current[i], 8);
+    bg[BG_AFFINE_DIRTY] = state->affine_dirty[i];
+  }
+  engine[ENGINE_WINDOW_FLAGS] = state->window_flags;
+}
+
 /* Draws a line again into one of the layers. */
-static void draw_layer(uint8_t *engine, uint32_t line, unsigned layer, const int32_t positions[4]) {
-  memcpy(engine + ENGINE_BG + 2 * BG_BYTES + BG_CURRENT, positions, 8);
-  memcpy(engine + ENGINE_BG + 3 * BG_BYTES + BG_CURRENT, positions + 2, 8);
+static void draw_layer(uint8_t *engine, uint32_t line, unsigned layer, const LineState *saved) {
+  restore_line_state(engine, saved);
   const unsigned index = engine[ENGINE_INDEX] & 1u;
   const uint8_t no_blending = engine[ENGINE_NO_BLENDING];
   engine[ENGINE_NO_BLENDING] = 1;
@@ -676,27 +710,27 @@ static void draw_layer(uint8_t *engine, uint32_t line, unsigned layer, const int
   __atomic_fetch_or(&g_frame->layer_mask[index], 1u << layer, __ATOMIC_RELAXED);
 }
 
-static void draw_3d_layer(uint8_t *engine, uint32_t line, unsigned layer, const int32_t positions[4]) {
+static void draw_3d_layer(uint8_t *engine, uint32_t line, unsigned layer, const LineState *saved) {
   g_flat_line = g_flat[layer];
-  draw_layer(engine, line, layer, positions);
+  draw_layer(engine, line, layer, saved);
   g_flat_line = NULL;
 }
 
 /* A line that shows the 3D. Returns how to put it together. */
-static uint32_t split_3d_line(uint8_t *engine, uint32_t line, const int32_t positions[4]) {
+static uint32_t split_3d_line(uint8_t *engine, uint32_t line, const LineState *saved) {
   const uint32_t control = read32(engine + ENGINE_DISPCNT);
   const uint32_t blend = read16(engine + ENGINE_BLDCNT);
   const uint32_t others = (control >> 8 & 0x1eu) | 0x20u; /* what can be behind the 3D */
   const bool effects = (blend & 0xc0u) || engine[ENGINE_LINE_MODE + line];
   uint32_t flags = GPU3D_LINE_LAYERS;
-  if (effects) draw_3d_layer(engine, line, GPU3D_LAYER_BLACK, positions);
+  if (effects) draw_3d_layer(engine, line, GPU3D_LAYER_BLACK, saved);
   else flags |= GPU3D_LINE_KEY;
-  draw_3d_layer(engine, line, GPU3D_LAYER_GREY, positions);
+  draw_3d_layer(engine, line, GPU3D_LAYER_GREY, saved);
   if (!(blend >> 8 & others)) {
     flags |= GPU3D_LINE_NO_BLEND;
   } else if ((blend >> 8 & others) != others) {
     flags |= GPU3D_LINE_TEST_BLEND;
-    draw_3d_layer(engine, line, GPU3D_LAYER_HALF, positions);
+    draw_3d_layer(engine, line, GPU3D_LAYER_HALF, saved);
   }
   return flags;
 }
@@ -769,18 +803,18 @@ static int shown_bank(const uint8_t *engine, uint32_t line) {
 }
 
 /* A line that shows a captured picture: the same with constants in its row. */
-static uint32_t split_captured_line(uint8_t *engine, uint32_t line, unsigned bank, const int32_t positions[4]) {
+static uint32_t split_captured_line(uint8_t *engine, uint32_t line, unsigned bank, const LineState *saved) {
   static const struct { uint8_t layer; uint16_t color; } passes[3] = {
     {GPU3D_LAYER_BASE, 0}, {GPU3D_LAYER_BLACK, 0x8000}, {GPU3D_LAYER_GREY, 0xc210},
   };
   uint16_t *row = (uint16_t *)(read_pointer(read_pointer(engine) + GPU_BANK_DATA + bank * 8) + line * ROW_BYTES);
-  uint16_t saved[GPU3D_WIDTH];
-  memcpy(saved, row, sizeof(saved));
+  uint16_t saved_row[GPU3D_WIDTH];
+  memcpy(saved_row, row, sizeof(saved_row));
   for (unsigned i = 0; i < 3; i++) {
     for (unsigned x = 0; x < GPU3D_WIDTH; x++) row[x] = passes[i].color;
-    draw_layer(engine, line, passes[i].layer, positions);
+    draw_layer(engine, line, passes[i].layer, saved);
   }
-  memcpy(row, saved, sizeof(saved));
+  memcpy(row, saved_row, sizeof(saved_row));
   return GPU3D_LINE_LAYERS | GPU3D_LINE_CAPTURE | bank << GPU3D_LINE_BANK_SHIFT;
 }
 
@@ -833,9 +867,8 @@ static void render_line(uint8_t *engine, uint8_t *output, uint32_t line, uint8_t
   int memory_bank = -1; /* engine A showing a bank directly */
   if (!index && display == 2 && row_is_captured(gpu, control >> 18 & 3u, line)) memory_bank = (int)(control >> 18 & 3u);
 
-  int32_t positions[4];
-  memcpy(positions, engine + ENGINE_BG + 2 * BG_BYTES + BG_CURRENT, 8);
-  memcpy(positions + 2, engine + ENGINE_BG + 3 * BG_BYTES + BG_CURRENT, 8);
+  LineState saved;
+  save_line_state(engine, &saved);
   const uint16_t bright = read16(engine + ENGINE_MASTER_BRIGHT);
   /* Without the core's 3D, its picture of such a line is the layer behind the
    * 3D, and its brightness is left to the GPU. */
@@ -866,17 +899,17 @@ static void render_line(uint8_t *engine, uint8_t *output, uint32_t line, uint8_t
     memcpy(engine + ENGINE_DISPCNT, &graphics, 4);
     uint32_t flags = GPU3D_LINE_LAYERS | GPU3D_LINE_KEY;
     if (has_3d) {
-      if (!behind) draw_3d_layer(engine, line, GPU3D_LAYER_BASE, positions);
-      flags = split_3d_line(engine, line, positions);
+      if (!behind) draw_3d_layer(engine, line, GPU3D_LAYER_BASE, &saved);
+      flags = split_3d_line(engine, line, &saved);
       frame->constants->scroll[line / 4][line & 3] =
           (int32_t)((uint32_t)read16(engine + ENGINE_BG + BG_HOFS) << 23) >> 23;
     } else if (captured >= 0) {
-      flags = split_captured_line(engine, line, (unsigned)captured, positions);
+      flags = split_captured_line(engine, line, (unsigned)captured, &saved);
       frame->shows_capture[index][captured] = g_banks[captured].number;
     } else {
       /* Nothing in between: grey, without the key, is the same picture. */
-      draw_layer(engine, line, GPU3D_LAYER_BASE, positions);
-      draw_layer(engine, line, GPU3D_LAYER_GREY, positions);
+      draw_layer(engine, line, GPU3D_LAYER_BASE, &saved);
+      draw_layer(engine, line, GPU3D_LAYER_GREY, &saved);
     }
     memcpy(engine + ENGINE_MASTER_BRIGHT, &bright, 2);
     memcpy(engine + ENGINE_DISPCNT, &control, 4);
