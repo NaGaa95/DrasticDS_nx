@@ -14,8 +14,10 @@ public:
       const char *dll_path, const char *cache_root, std::string &error);
   ~DrasticDekoLsfg();
   const DkImage *input() const;
+  bool set_direct_outputs(const DkImage *const *images, unsigned count);
   bool record(DkCmdBuf cmd, const DkImage *&generated,
-              const DkImage *&original, std::string &error);
+              const DkImage *&original, std::string &error,
+              int direct_slot = -1);
   void reset();
 private:
   struct State;

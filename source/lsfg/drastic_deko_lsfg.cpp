@@ -8,6 +8,7 @@
 #include <lsfg/backend/binding.hpp>
 #include <lsfg/backend/cache_load.hpp>
 #include <lsfg/backend/schedule.hpp>
+#include <lsfg/backend/waves.hpp>
 #include <lsfg/common/dksh.hpp>
 #include <lsfg/common/prepare.hpp>
 #include <lsfg/common/version.hpp>
@@ -23,6 +24,7 @@ namespace graph = lsfg::graph;
 namespace {
 constexpr uint64_t kBudget = 192ull * 1024 * 1024;
 constexpr unsigned kScratch = 65536;
+constexpr unsigned kMaxDirectOutputs = 3;
 constexpr unsigned kCpuGpu = DkMemBlockFlags_CpuUncached | DkMemBlockFlags_GpuCached;
 DkImageFormat format(graph::Format f) {
   switch (f) {
@@ -51,6 +53,9 @@ struct DrasticDekoLsfg::State {
   std::vector<DkShader> shaders;
   std::vector<dk::Image> images;
   std::vector<uint8_t> hazards;
+  std::vector<std::vector<backend::waves::Step>> waves;
+  std::array<const DkImage *, kMaxDirectOutputs> direct_images{};
+  unsigned direct_count{};
   unsigned phase{}, warmup{}, generated_index{UINT32_MAX};
 
   dk::UniqueMemBlock allocate(uint64_t size, unsigned flags) {
@@ -152,13 +157,15 @@ struct DrasticDekoLsfg::State {
     }
     image_memory = allocate(arena.block_size(), DkMemBlockFlags_GpuCached |
         DkMemBlockFlags_Image | DkMemBlockFlags_ZeroFillInit);
-    descriptor_memory = allocate(uint64_t(descriptors.image_descriptors + backend::sampler_descriptor_count) * sizeof(DkImageDescriptor), kCpuGpu);
+    descriptor_memory = allocate(uint64_t(descriptors.image_descriptors + kMaxDirectOutputs +
+        backend::sampler_descriptor_count) * sizeof(DkImageDescriptor), kCpuGpu);
     if (plan.uniform_buffers) uniform_memory = allocate(uint64_t(plan.uniform_buffers) * backend::uniform_buffer_stride, kCpuGpu);
     if (!image_memory || !descriptor_memory || (plan.uniform_buffers && !uniform_memory)) {
       error = "LSFG Deko3D: image / descriptor allocation failed"; return false;
     }
     images.resize(plan.images.size());
     auto *table = static_cast<DkImageDescriptor *>(descriptor_memory.getCpuAddr());
+    std::memset(table, 0, size_t(descriptors.image_descriptors + kMaxDirectOutputs) * sizeof(DkImageDescriptor));
     for (unsigned i = 0; i < images.size(); i++) {
       images[i].initialize(layouts[i], image_memory, offsets[i]);
       const auto &d = descriptors.images[i];
@@ -166,7 +173,7 @@ struct DrasticDekoLsfg::State {
       if (d.sampled != backend::no_descriptor) dkImageDescriptorInitialize(&table[d.sampled], &view, false, false);
       if (d.storage != backend::no_descriptor) dkImageDescriptorInitialize(&table[d.storage], &view, true, false);
     }
-    auto *samplers = reinterpret_cast<DkSamplerDescriptor *>(table + descriptors.image_descriptors);
+    auto *samplers = reinterpret_cast<DkSamplerDescriptor *>(table + descriptors.image_descriptors + kMaxDirectOutputs);
     for (unsigned i = 0; i < backend::sampler_descriptor_count; i++) {
       DkSampler sampler; dkSamplerDefaults(&sampler);
       sampler.minFilter = sampler.magFilter = DkFilter_Linear;
@@ -182,34 +189,41 @@ struct DrasticDekoLsfg::State {
           &constants, sizeof(constants));
     }
     hazards.assign(images.size(), 0);
-    std::printf("LSFG Deko3D: %ux%u, %u passes, %u images, %u MiB image pool\n",
-        width, height, unsigned(shaders.size()), unsigned(images.size()), arena.block_size() / (1024 * 1024));
+    unsigned waits_plain = 0, waits_waves = 0;
+    waves.assign(schedule.cycle, {});
+    for (unsigned p = 0; p < schedule.cycle; p++) {
+      std::vector<backend::waves::Step> plain;
+      if (!backend::waves::build(cache.graph, p, waves[p]) ||
+          !backend::waves::same_result(cache.graph, p, waves[p]) ||
+          !backend::waves::graph_order(cache.graph, p, plain) ||
+          backend::waves::waits(waves[p]) > backend::waves::waits(plain)) {
+        waves.clear();
+        break;
+      }
+      waits_plain = std::max(waits_plain, backend::waves::waits(plain));
+      waits_waves = std::max(waits_waves, backend::waves::waits(waves[p]));
+    }
+    std::printf("LSFG Deko3D: %ux%u, %u passes, %u images, %u MiB image pool, waits/frame %u%s\n",
+        width, height, unsigned(shaders.size()), unsigned(images.size()), arena.block_size() / (1024 * 1024),
+        waves.empty() ? waits_plain : waits_waves, waves.empty() ? " (graph order)" : " (waves)");
     return true;
   }
-  bool dispatch(DkCmdBuf cmd, unsigned index, std::string &error) {
-    backend::DispatchBinding b;
-    if (!status(backend::bind(cache, plan, descriptors, index, phase, b), "dispatch binding failed", error)) return false;
-    bool barrier = false; unsigned invalidate = 0;
-    for (unsigned i = 0; i < b.texture_count; i++) if (hazards[b.textures[i].image] & 2) {
-      barrier = true; invalidate |= DkInvalidateFlags_Image;
-    }
-    for (unsigned i = 0; i < b.storage_count; i++) if (hazards[b.storages[i].image]) barrier = true;
-    if (barrier) {
-      dkCmdBufBarrier(cmd, DkBarrier_Primitives, invalidate);
-      std::fill(hazards.begin(), hazards.end(), 0);
-    }
+  void emit(DkCmdBuf cmd, const backend::DispatchBinding &b, int direct_slot) {
     std::array<DkResHandle, backend::max_texture_slots> textures{};
     std::array<DkResHandle, backend::max_storage_slots> storages{};
     unsigned nt = 0, ns = 0;
     for (unsigned i = 0; i < b.texture_count; i++) {
       const auto &t = b.textures[i];
       textures[t.slot] = dkMakeTextureHandle(t.descriptor, t.sampler);
-      nt = std::max(nt, t.slot + 1); hazards[t.image] |= 1;
+      nt = std::max(nt, t.slot + 1);
     }
     for (unsigned i = 0; i < b.storage_count; i++) {
       const auto &t = b.storages[i];
-      storages[t.slot] = dkMakeImageHandle(t.descriptor);
-      ns = std::max(ns, t.slot + 1); hazards[t.image] |= 2;
+      const unsigned descriptor = (direct_slot >= 0 && t.image == generated_index)
+          ? descriptors.image_descriptors + unsigned(direct_slot)
+          : t.descriptor;
+      storages[t.slot] = dkMakeImageHandle(descriptor);
+      ns = std::max(ns, t.slot + 1);
     }
     const DkShader *shader = &shaders[b.pass];
     dkCmdBufBindShaders(cmd, DkStageFlag_Compute, &shader, 1);
@@ -221,6 +235,22 @@ struct DrasticDekoLsfg::State {
       dkCmdBufBindUniformBuffers(cmd, DkStage_Compute, b.uniform_slot, &uniform, 1);
     }
     dkCmdBufDispatchCompute(cmd, b.groups_x, b.groups_y, 1);
+  }
+  bool dispatch_graph_order(DkCmdBuf cmd, unsigned index, int direct_slot, std::string &error) {
+    backend::DispatchBinding b;
+    if (!status(backend::bind(cache, plan, descriptors, index, phase, b), "dispatch binding failed", error)) return false;
+    bool barrier = false; unsigned invalidate = 0;
+    for (unsigned i = 0; i < b.texture_count; i++) if (hazards[b.textures[i].image] & 2) {
+      barrier = true; invalidate |= DkInvalidateFlags_Image;
+    }
+    for (unsigned i = 0; i < b.storage_count; i++) if (hazards[b.storages[i].image]) barrier = true;
+    if (barrier) {
+      dkCmdBufBarrier(cmd, DkBarrier_Primitives, invalidate);
+      std::fill(hazards.begin(), hazards.end(), 0);
+    }
+    for (unsigned i = 0; i < b.texture_count; i++) hazards[b.textures[i].image] |= 1;
+    for (unsigned i = 0; i < b.storage_count; i++) hazards[b.storages[i].image] |= 2;
+    emit(cmd, b, direct_slot);
     return true;
   }
 };
@@ -242,23 +272,57 @@ std::unique_ptr<DrasticDekoLsfg> DrasticDekoLsfg::create(DkDevice device,
 const DkImage *DrasticDekoLsfg::input() const {
   return &state_->images[state_->phase % graph::history_image_count];
 }
+bool DrasticDekoLsfg::set_direct_outputs(const DkImage *const *images, unsigned count) {
+  auto &s = *state_;
+  s.direct_count = 0;
+  s.direct_images.fill(nullptr);
+  if (!images || !count || count > kMaxDirectOutputs || s.generated_index >= s.descriptors.images.size())
+    return false;
+  if (s.descriptors.images[s.generated_index].sampled != backend::no_descriptor ||
+      s.descriptors.images[s.generated_index].storage == backend::no_descriptor)
+    return false;
+  auto *table = static_cast<DkImageDescriptor *>(s.descriptor_memory.getCpuAddr());
+  for (unsigned i = 0; i < count; i++) {
+    if (!images[i]) return false;
+    DkImageView view; dkImageViewDefaults(&view, images[i]);
+    dkImageDescriptorInitialize(&table[s.descriptors.image_descriptors + i], &view, true, false);
+    s.direct_images[i] = images[i];
+  }
+  s.direct_count = count;
+  return true;
+}
 void DrasticDekoLsfg::reset() { state_->warmup = 0; }
 bool DrasticDekoLsfg::record(DkCmdBuf cmd, const DkImage *&generated,
-    const DkImage *&original, std::string &error) {
+    const DkImage *&original, std::string &error, int direct_slot) {
   auto &s = *state_; generated = nullptr; original = input();
+  const bool ready = s.warmup >= s.schedule.warmup_frames;
+  const int active_direct = (ready && direct_slot >= 0 && unsigned(direct_slot) < s.direct_count) ? direct_slot : -1;
   /* The game is rendered straight into this phase's history image. Order its
    * color writes before sampling, including descriptor and uniform visibility. */
   dkCmdBufBarrier(cmd, DkBarrier_Full,
       DkInvalidateFlags_Image | DkInvalidateFlags_Descriptors | DkInvalidateFlags_Shader);
-  dkCmdBufBindImageDescriptorSet(cmd, s.descriptor_memory.getGpuAddr(), s.descriptors.image_descriptors);
+  dkCmdBufBindImageDescriptorSet(cmd, s.descriptor_memory.getGpuAddr(),
+      s.descriptors.image_descriptors + s.direct_count);
   dkCmdBufBindSamplerDescriptorSet(cmd, s.descriptor_memory.getGpuAddr() +
-      s.descriptors.image_descriptors * sizeof(DkImageDescriptor), backend::sampler_descriptor_count);
-  std::fill(s.hazards.begin(), s.hazards.end(), 0);
-  for (unsigned i = 0; i < s.cache.graph.dispatches.size(); i++)
-    if (!s.dispatch(cmd, i, error)) return false;
+      (s.descriptors.image_descriptors + kMaxDirectOutputs) * sizeof(DkImageDescriptor),
+      backend::sampler_descriptor_count);
+  if (s.phase < s.waves.size() && s.waves[s.phase].size() == s.cache.graph.dispatches.size()) {
+    for (const auto &step : s.waves[s.phase]) {
+      if (step.wait)
+        dkCmdBufBarrier(cmd, DkBarrier_Primitives, step.invalidate ? uint32_t(DkInvalidateFlags_Image) : 0u);
+      backend::DispatchBinding b;
+      if (!status(backend::bind(s.cache, s.plan, s.descriptors, step.dispatch, s.phase, b),
+                  "dispatch binding failed", error)) return false;
+      s.emit(cmd, b, active_direct);
+    }
+  } else {
+    std::fill(s.hazards.begin(), s.hazards.end(), 0);
+    for (unsigned i = 0; i < s.cache.graph.dispatches.size(); i++)
+      if (!s.dispatch_graph_order(cmd, i, active_direct, error)) return false;
+  }
   dkCmdBufBarrier(cmd, DkBarrier_Full, DkInvalidateFlags_Image | DkInvalidateFlags_Descriptors);
-  if (s.warmup < s.schedule.warmup_frames) s.warmup++;
-  else generated = &s.images[s.generated_index];
+  if (!ready) s.warmup++;
+  else generated = active_direct >= 0 ? s.direct_images[unsigned(active_direct)] : &s.images[s.generated_index];
   s.phase = (s.phase + 1) % s.schedule.cycle;
   return true;
 }

@@ -454,7 +454,9 @@ void copy_frame(Slot &s, const DkImage *image, Image &out) {
   const auto destination = out.view();
   const DkImageRect rect{0, 0, 0, out.width, out.height, 1};
   dkCmdBufBarrier(s.cmd, DkBarrier_Full, DkInvalidateFlags_Image);
-  dkCmdBufCopyImage(s.cmd, &source, &rect, &destination, &rect, 0);
+  /* Unfiltered 2D-engine blit is ~30% faster than the copy engine for same-size
+   * RGBA8 copies while preserving exact bytes. */
+  dkCmdBufBlitImage(s.cmd, &source, &rect, &destination, &rect, 0, 0);
   dkCmdBufBarrier(s.cmd, DkBarrier_Full, DkInvalidateFlags_Image);
   state(s); // Compute uses a different descriptor set; restore graphics state.
   target(s, out);
@@ -589,7 +591,8 @@ extern "C" bool drastic_deko_renderer_init(const DrasticRuntimeConfig *config) {
   const DkImage *images[kMaxImages];
   for (unsigned i = 0; i < g_image_count; i++) {
     if (!create_image(g_present[i], panel_width, panel_height, DkImageFormat_RGBA8_Unorm,
-          DkImageFlags_UsageRender | DkImageFlags_UsagePresent | DkImageFlags_Usage2DEngine)) return false;
+          DkImageFlags_UsageRender | DkImageFlags_UsagePresent |
+          DkImageFlags_Usage2DEngine | DkImageFlags_UsageLoadStore)) return false;
     images[i] = &g_present[i].image;
   }
   DkSwapchainMaker sm;
@@ -641,6 +644,7 @@ extern "C" bool drastic_deko_renderer_init(const DrasticRuntimeConfig *config) {
         prefs_get_bool("Wrapper/LSFGPerformance", true), flow,
         drastic_renderer_lsfg_dll_path(), "sdmc:" CACHE_DIR "/lsfg-deko3d", error);
     if (!g_lsfg) return fail(error.c_str());
+    g_lsfg->set_direct_outputs(images, g_image_count);
     g_lsfg_requested = true;
   }
   std::printf("Deko3D initialized: %dx%d, %u swapchain images, low latency %s, direct core framebuffer DMA\n",
@@ -720,9 +724,19 @@ extern "C" void drastic_deko_renderer_present(const DrasticRuntimeConfig *config
   const DkImage *generated = nullptr, *original = nullptr;
   if (generating && ok) {
     std::string error;
-    ok = g_lsfg->record(s.cmd, generated, original, error);
+    ok = g_lsfg->record(s.cmd, generated, original, error, image_index);
     if (!ok) fail(error.c_str());
-    if (ok) copy_frame(s, generated ? generated : original, out);
+    if (ok) {
+      const DkImage *present = generated ? generated : original;
+      if (present == &out.image) {
+        /* Compute wrote the generated frame directly into out and already
+         * issued a full barrier; restore graphics state before draw_ui(). */
+        state(s);
+        target(s, out);
+      } else {
+        copy_frame(s, present, out);
+      }
+    }
   }
   if (ok) ok = draw_ui(s, out, *config, overlay);
   dkCmdBufBarrier(s.cmd, DkBarrier_Full, 0);

@@ -99,16 +99,23 @@ void validate_native_recording(const char *dll, const char *cache) {
     std::string error;
     auto session = DrasticDekoLsfg::create(&device, width, width * 9 / 16, perf, flow, dll, cache, error);
     require(bool(session), error.c_str());
+    DkImage direct_imgs[2]{};
+    const DkImage *direct_ptrs[2] = {&direct_imgs[0], &direct_imgs[1]};
+    require(session->set_direct_outputs(direct_ptrs, 2), "set_direct_outputs failed");
     dk::detail::CmdBuf cmd;
     unsigned generated_count = 0, allocated = allocations;
     for (unsigned i = 0; i < 24; ++i) {
       const auto *input = session->input();
       require(metadata<Layout>(input).flags & DkImageFlags_UsageRender, "history not renderable");
       const DkImage *generated, *original;
-      require(session->record(&cmd, generated, original, error), error.c_str());
+      const int slot = int(i & 1u);
+      require(session->record(&cmd, generated, original, error, slot), error.c_str());
       require(input == original && generated != original, "real frame history was not preserved");
       require(allocations == allocated, "per-frame GPU allocation");
-      if (generated) ++generated_count;
+      if (generated) {
+        require(generated == direct_ptrs[slot], "direct output target was not used");
+        ++generated_count;
+      }
       if (i == 11) session->reset();
       if (i == 0 || i == 12) require(!generated, "uninitialized history presented after reset");
     }
