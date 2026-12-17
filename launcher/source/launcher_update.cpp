@@ -22,7 +22,7 @@
 #include <unistd.h>
 
 #ifndef DRASTIC_NX_VERSION
-#define DRASTIC_NX_VERSION "1.3.1"
+#define DRASTIC_NX_VERSION "1.3.2"
 #endif
 
 namespace
