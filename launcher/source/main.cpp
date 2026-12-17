@@ -372,7 +372,7 @@ static bool normalizeLsfgStore(Store &store) {
   if (storeHas(store, "Wrapper/LSFGFlowScale")) {
     const double flow = std::strtod(
         storeGet(store, "Wrapper/LSFGFlowScale", "0.25"), nullptr);
-    const char *normalized = flow > 0.375 ? "0.5" : "0.25";
+    const char *normalized = flow >= 0.75 ? "1" : (flow > 0.375 ? "0.5" : "0.25");
     if (strcmp(storeGet(store, "Wrapper/LSFGFlowScale", "0.25"),
                normalized)) {
       storeSet(store, "Wrapper/LSFGFlowScale", normalized);
@@ -568,8 +568,12 @@ static const Choice C_bool[]     = { {"Off","false"}, {"On","true"} };
 static const Choice C_gpu3d[]    = { {"Off","0"}, {"2x (512x384)","2"}, {"3x (768x576)","3"}, {"4x (1024x768)","4"},
                                      {"5x (1280x960)","5"}, {"6x (1536x1152)","6"} };
 static const Choice C_backgroundFit[] = { {"Contain","contain"}, {"Fill","fill"}, {"Stretch","stretch"} };
+static const Choice C_lsfgMode[] = { {"Adaptive","adaptive"}, {"Fixed","fixed"} };
+static const Choice C_lsfgMult[] = { {"2x","2"}, {"3x","3"}, {"4x","4"} };
+static const Choice C_lsfgTarget[] = { {"Auto","0"}, {"60 FPS","60"} };
 static const Choice C_lsfgFlow[] = { {"Quarter (recommended)","0.25"},
-                                     {"Half","0.5"} };
+                                     {"Half","0.5"},
+                                     {"Full","1"} };
 static const Choice C_layout[]   = { {"Vertical","vertical"}, {"Horizontal","horizontal"},
                                      {"Top screen only","top"}, {"Touch screen only","bottom"},
                                      {"Hybrid (top large)","hybrid_top"}, {"Hybrid (touch large)","hybrid_bottom"},
@@ -657,13 +661,19 @@ static const Opt S_enhance[] = {
   O_CHOICE("Fix main-engine screen", "Drastic/FixMainEngineScreen", C_bool, "false"),
 };
 static const Opt S_framegen[] = {
-  O_CHOICE("LSFG 2x (Deko3D / Vulkan)", "Wrapper/LSFGEnabled", C_bool,
-           "false"),
+  O_CHOICE("LSFG (Deko3D / Vulkan)", "Wrapper/LSFGEnabled", C_bool, "false"),
+  O_STATUS("Lossless.dll"),
+  O_CHOICEG("Mode", "Wrapper/LSFGMode", C_lsfgMode, "adaptive", "Wrapper/LSFGEnabled", "false"),
+  O_CHOICEG("Multiplier", "Wrapper/LSFGMultiplier", C_lsfgMult, "2", "Wrapper/LSFGEnabled", "false"),
+  O_CHOICEG("Adaptive target", "Wrapper/LSFGTargetFps", C_lsfgTarget, "0", "Wrapper/LSFGEnabled", "false"),
   O_CHOICEG("Flow resolution", "Wrapper/LSFGFlowScale", C_lsfgFlow,
             "0.25", "Wrapper/LSFGEnabled", "false"),
   O_CHOICEG("Performance mode", "Wrapper/LSFGPerformance", C_bool,
             "true", "Wrapper/LSFGEnabled", "false"),
-  O_STATUS("Lossless.dll"),
+  O_CHOICE("MAKO Scaler", "Wrapper/MakoScaler", C_bool, "false"),
+  O_RANGEG("MAKO Scaler sharpness", "Wrapper/MakoScalerSharpness", 0, 100, 5, "50",
+           "Wrapper/MakoScaler", "false"),
+  O_CHOICE("MAKO SMAA", "Wrapper/MakoSMAA", C_bool, "false"),
 };
 static const Opt S_audio[] = {
   O_CHOICE("Sound",             "Drastic/SoundEnabled", C_bool, "true"),
@@ -825,11 +835,23 @@ static const SettingHelpEntry SETTING_HELP[] = {
    "Forces the main 2D+3D display engine onto the emulated top screen instead of honoring a game's engine swaps. It helps some games such as the Sonic titles, but can put content on the wrong screen in others."},
 
   {"Wrapper/LSFGEnabled", "Frame generation",
-   "Generates one intermediate frame per real frame with Deko3D or Vulkan. Requires Lossless.dll and activation before launch. It does not increase emulation speed and can add artifacts or latency."},
+   "Enables LSFG frame generation (Adaptive or Fixed 2x-4x) with Deko3D or Vulkan. Requires Lossless.dll and activation before launch. It does not increase emulation speed and can add artifacts or latency."},
+  {"Wrapper/LSFGMode", "Frame generation",
+   "Adaptive dynamically adjusts generated frames up to the display refresh rate and skips interpolation at native rate. Fixed applies a constant 2x-4x multiplier."},
+  {"Wrapper/LSFGMultiplier", "Frame generation",
+   "Total output frame multiplier used in Fixed mode (2x, 3x, or 4x). Higher multipliers generate more intermediate frames and require more GPU time."},
+  {"Wrapper/LSFGTargetFps", "Frame generation",
+   "Target output frame rate used in Adaptive mode. Auto follows the 60 Hz Switch display."},
   {"Wrapper/LSFGFlowScale", "Frame generation quality",
    "Sets the resolution used for optical-flow analysis. Half can improve motion detail but costs more GPU time and memory; Quarter is recommended on Switch."},
   {"Wrapper/LSFGPerformance", "Frame generation performance",
    "Uses LSFG's lighter performance-oriented processing path. Disable it only when you prefer image quality and have enough GPU headroom."},
+  {"Wrapper/MakoScaler", "Spatial upscaler",
+   "Applies open-source MAKO sharpened cubic reconstruction with anti-ringing and local sharpening on Deko3D and Vulkan. Works independently of Lossless.dll."},
+  {"Wrapper/MakoScalerSharpness", "Spatial upscaler",
+   "Controls the local sharpening strength applied by the MAKO Scaler (0 disables sharpening; default 50)."},
+  {"Wrapper/MakoSMAA", "Post-process anti-aliasing",
+   "Applies open-source SMAA 1x (HIGH) morphological anti-aliasing on Deko3D and Vulkan. Works independently of Lossless.dll."},
 
   {"Drastic/SoundEnabled", "Audio",
    "Enables or mutes emulated Nintendo DS sound."},
@@ -5430,13 +5452,38 @@ static bool resetOption(const Opt &option){
   const bool changed=strcmp(storeGet(*g_active,option.key,option.def),option.def)!=0;
   iniSet(option.key,option.def);return changed;
 }
+static bool optVisible(const Opt &o) {
+  if(!o.key) return true;
+  const bool lsfgOn=strcmp(iniGet("Wrapper/LSFGEnabled","false"),"true")==0;
+  const bool fixedMode=strcmp(iniGet("Wrapper/LSFGMode","adaptive"),"fixed")==0;
+  const bool makoScalerOn=strcmp(iniGet("Wrapper/MakoScaler","false"),"true")==0;
+  if(!strcmp(o.key,"Wrapper/LSFGMode")||!strcmp(o.key,"Wrapper/LSFGFlowScale")||
+     !strcmp(o.key,"Wrapper/LSFGPerformance"))
+    return lsfgOn;
+  if(!strcmp(o.key,"Wrapper/LSFGMultiplier")) return lsfgOn && fixedMode;
+  if(!strcmp(o.key,"Wrapper/LSFGTargetFps")) return lsfgOn && !fixedMode;
+  if(!strcmp(o.key,"Wrapper/MakoScalerSharpness")) return makoScalerOn;
+  return true;
+}
+
 static int s_setSel[SCR_COUNT]={0};
 static void runSettings(int scr, SDL_GameController *pad, const char *ctx) {
   if(scr==SCR_FRAMEGEN){
     normalizeLsfgStore(g_global);
     if(g_active!=&g_global) normalizeLsfgStore(*g_active);
   }
-  const Screen &S=g_screens[scr];
+  const Screen &base=g_screens[scr];
+  Screen S=base;
+  std::vector<Opt> visibleRows;
+  auto rebuildVisible=[&]{
+    visibleRows.clear();
+    visibleRows.reserve(base.n);
+    for(int i=0;i<base.n;++i)
+      if(optVisible(base.opts[i])) visibleRows.push_back(base.opts[i]);
+    S.opts=visibleRows.data();
+    S.n=(int)visibleRows.size();
+  };
+  rebuildVisible();
   int &sel=s_setSel[scr];
   if(sel<0||sel>=S.n) sel=0;
   while(sel<S.n-1 && !optEnabled(S.opts[sel])) sel++;
@@ -5457,13 +5504,15 @@ static void runSettings(int scr, SDL_GameController *pad, const char *ctx) {
   });
   for(;;){
     if(!beginUiFrame()||railLeaving()) return;
+    rebuildVisible();
+    if(sel<0||sel>=S.n) sel=std::max(0,S.n-1);
     SDL_Event e;
     navRepeat();
     while(pollUiEvent(e)){
       const RowInput input=rowInput(e,list,S.n,sel,row);
       if(input.kind==RowInput::Back) return;
-      const Opt &o=S.opts[sel];
-      if(input.kind==RowInput::Step) optAdjust(o,input.value);
+      const Opt o=S.opts[sel];
+      if(input.kind==RowInput::Step){ optAdjust(o,input.value); rebuildVisible(); if(sel>=S.n) sel=std::max(0,S.n-1); }
       else if(input.kind==RowInput::Choose){
         if(o.type==OT_SUBMENU) runSettings(o.sub,pad,ctx);
         else if(o.type==OT_ACTION) editCustomLayout(pad,ctx);
@@ -5487,13 +5536,16 @@ static void runSettings(int scr, SDL_GameController *pad, const char *ctx) {
           const char *tok=captureButton(pad);
           if(tok&&*tok) iniSet(o.key,tok);
         }
-        else optActivate(o,list.RowRect(sel));
+        else { optActivate(o,list.RowRect(sel)); rebuildVisible(); if(sel>=S.n) sel=std::max(0,S.n-1); }
         if(railLeaving()) return;
       }
       else if(input.kind==RowInput::Button&&input.value==BTN_X)
         showOptionHelp(S.title,o,ctx&&*ctx?"Per-game setting":"Global setting");
-      else if(input.kind==RowInput::Button&&input.value==BTN_Y&&resetOption(o))
+      else if(input.kind==RowInput::Button&&input.value==BTN_Y&&resetOption(o)){
+        rebuildVisible();
+        if(sel>=S.n) sel=std::max(0,S.n-1);
         toastStatic("Setting reset to default");
+      }
       else if(input.kind==RowInput::Button&&input.value==SDL_CONTROLLER_BUTTON_BACK&&canClearOption(o))
         iniSet(o.key,"None");
     }

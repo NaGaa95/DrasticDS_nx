@@ -7,13 +7,19 @@
 #include "drastic_dksh.h"
 #include "drastic_dfx.h"
 #include "drastic_rotation.h"
+#include "lsfg/SwitchLSFG.h"
+#include "lsfg/SwitchLSFGScheduler.h"
 #include "lsfg/drastic_deko_lsfg.h"
+#include "lsfg/drastic_mako_deko.h"
 #include <deko3d.h>
 #include <switch.h>
 #include <algorithm>
+#include <array>
+#include <atomic>
 #include <cmath>
 #include <cstdio>
 #include <cstring>
+#include <ctime>
 #include <memory>
 #include <vector>
 extern "C" {
@@ -26,7 +32,8 @@ extern "C" {
 #include "drastic_smaa_search_rgb_bin.h"
 
 namespace {
-constexpr unsigned kSlots = 2, kMaxImages = 3, kDescriptors = 1024;
+constexpr unsigned kSlots = 4, kMaxImages = 3, kDescriptors = 1024;
+static_assert(kSlots <= GPU3D_DEKO_SLOTS, "GPU3D_DEKO_SLOTS must cover renderer slots");
 constexpr unsigned kCommandBytes = 512 * 1024, kDrawBytes = 256 * 1024;
 constexpr unsigned kPresenter = DRASTIC_DFX_SHADER_COUNT;
 constexpr unsigned kCpuGpu = DkMemBlockFlags_CpuUncached | DkMemBlockFlags_GpuCached;
@@ -104,11 +111,37 @@ Image g_area, g_search, g_overlay[2];
 Image *g_screen[2]{};
 Program g_programs[kPresenter + 1];
 std::unique_ptr<Custom> g_custom;
+std::unique_ptr<DrasticDekoMako> g_mako;
+bool g_mako_attempted{};
 std::unique_ptr<DrasticDekoLsfg> g_lsfg;
-bool g_lsfg_requested{};
+SwitchLSFGScheduler g_lsfg_scheduler;
+struct DekoLsfgPrepJob {
+  std::string dll_path;
+  std::string cache_root;
+  bool performance = true;
+  std::atomic<bool> cancel{false};
+  std::atomic<bool> done{false};
+  bool ok = false;
+  bool cancelled = false;
+  std::string directory;
+  std::string error;
+};
+struct DekoLsfgCacheSlot {
+  std::string directory;
+  bool failed = false;
+};
+std::array<DekoLsfgCacheSlot, 2> g_lsfg_cache{};
+Thread g_lsfg_prep_thread{};
+std::unique_ptr<DekoLsfgPrepJob> g_lsfg_prep_job;
+bool g_lsfg_prep_running{};
+bool g_lsfg_cur_perf = true;
+unsigned g_lsfg_cur_flow = 4;
+unsigned g_lsfg_cur_capacity = 1;
+uint32_t g_lsfg_cur_speed = 0;
+bool g_lsfg_session_failed{};
 DrasticScreenRect g_lsfg_rects[3]{};
 int g_lsfg_screen_count = -1, g_lsfg_rotation = -1;
-unsigned g_frames{}, g_data_size{}, g_overlay_index{};
+unsigned g_frames{}, g_slot_cursor{}, g_data_size{}, g_overlay_index{};
 unsigned g_image_count{};
 uint64_t g_overlay_generation = UINT64_MAX;
 bool g_suspended{}, g_failed{}, g_attached{};
@@ -535,7 +568,8 @@ bool draw_gpu3d(Slot &s, const DrasticNativeFrame &core) {
   g_gpu3d_serial = frame->serial;
   const DkImageView base[2] = {g_base[0]->view(), g_base[1]->view()};
   const DkImage *screens[2];
-  if (!drastic_gpu3d_deko_draw(s.cmd, g_frames % kSlots, frame, base, scale, screens)) return true;
+  const unsigned slot = unsigned(&s - g_slots);
+  if (!drastic_gpu3d_deko_draw(s.cmd, slot, frame, base, scale, screens)) return true;
   for (unsigned screen = 0; screen < 2; screen++) {
     if (!screens[screen]) continue;
     auto &image = g_hires[screen];
@@ -547,24 +581,121 @@ bool draw_gpu3d(Slot &s, const DrasticNativeFrame &core) {
   }
   return true;
 }
+double monotonic_sec() {
+  timespec ts{};
+  clock_gettime(CLOCK_MONOTONIC, &ts);
+  return double(ts.tv_sec) + double(ts.tv_nsec) * 1e-9;
+}
+
+unsigned flow_denom_for(float scale) {
+  if (scale >= 0.75f) return 1u;
+  return scale >= 0.375f ? 2u : 4u;
+}
+
+bool prep_cancelled(void *ctx) {
+  auto *job = static_cast<DekoLsfgPrepJob *>(ctx);
+  return job && job->cancel.load(std::memory_order_acquire);
+}
+
+void lsfg_prep_entry(void *arg) {
+  auto *job = static_cast<DekoLsfgPrepJob *>(arg);
+  if (!job) return;
+  std::string dir, err;
+  if (DrasticDekoLsfg::prepare_cache(job->performance, job->dll_path.c_str(),
+                                     job->cache_root.c_str(), dir, err,
+                                     prep_cancelled, job)) {
+    job->directory = std::move(dir);
+    job->ok = true;
+  } else {
+    job->cancelled = job->cancel.load(std::memory_order_acquire);
+    job->error = std::move(err);
+  }
+  job->done.store(true, std::memory_order_release);
+}
+
+void lsfg_join_prep() {
+  if (!g_lsfg_prep_running) return;
+  if (g_lsfg_prep_job)
+    g_lsfg_prep_job->cancel.store(true, std::memory_order_release);
+  threadWaitForExit(&g_lsfg_prep_thread);
+  threadClose(&g_lsfg_prep_thread);
+  g_lsfg_prep_job.reset();
+  g_lsfg_prep_running = false;
+}
+
+void lsfg_start_prep(bool performance) {
+  if (g_lsfg_prep_running) return;
+  const unsigned slot_idx = performance ? 1u : 0u;
+  if (!g_lsfg_cache[slot_idx].directory.empty() || g_lsfg_cache[slot_idx].failed)
+    return;
+  auto job = std::make_unique<DekoLsfgPrepJob>();
+  job->dll_path = SwitchLSFG_DllPath();
+  job->cache_root = SwitchLSFG_DekoCacheRoot();
+  job->performance = performance;
+  constexpr size_t kPrepStack = 4 * 1024 * 1024;
+  if (R_SUCCEEDED(threadCreate(&g_lsfg_prep_thread, lsfg_prep_entry, job.get(),
+                               nullptr, kPrepStack, 0x3B, -2))) {
+    if (R_SUCCEEDED(threadStart(&g_lsfg_prep_thread))) {
+      g_lsfg_prep_job = std::move(job);
+      g_lsfg_prep_running = true;
+      return;
+    }
+    threadClose(&g_lsfg_prep_thread);
+  }
+  g_lsfg_cache[slot_idx].failed = true;
+}
+
+void lsfg_poll_prep() {
+  if (!g_lsfg_prep_running || !g_lsfg_prep_job) return;
+  if (!g_lsfg_prep_job->done.load(std::memory_order_acquire)) return;
+  threadWaitForExit(&g_lsfg_prep_thread);
+  threadClose(&g_lsfg_prep_thread);
+  auto finished = std::move(g_lsfg_prep_job);
+  g_lsfg_prep_running = false;
+  if (!finished->cancelled) {
+    const unsigned slot_idx = finished->performance ? 1u : 0u;
+    if (finished->ok) {
+      g_lsfg_cache[slot_idx].directory = std::move(finished->directory);
+      g_lsfg_cache[slot_idx].failed = false;
+    } else {
+      g_lsfg_cache[slot_idx].failed = true;
+      if (!finished->error.empty())
+        std::printf("%s\n", finished->error.c_str());
+    }
+  }
+}
+
+void lsfg_destroy_session() {
+  if (g_lsfg) {
+    idle();
+    g_lsfg.reset();
+  }
+}
+
 } // namespace
 
 extern "C" bool drastic_deko_renderer_init(const DrasticRuntimeConfig *config) {
-  g_error[0] = 0; g_failed = false; g_suspended = false; g_frames = 0;
+  g_error[0] = 0; g_failed = false; g_suspended = false; g_frames = 0; g_slot_cursor = 0;
+  g_mako.reset(); g_mako_attempted = false;
+  g_lsfg.reset(); g_lsfg_scheduler.Reset();
+  for (auto &c : g_lsfg_cache) c = {};
+  g_lsfg_session_failed = false;
+  SwitchLSFG_Configure(true);
+
   DkDeviceMaker dm; dkDeviceMakerDefaults(&dm); dm.cbDebug = debug;
   g_device = dkDeviceCreate(&dm);
   if (!g_device) return fail("Could not create a Deko3D device");
   DkQueueMaker qm; dkQueueMakerDefaults(&qm, g_device);
-  qm.flags = DkQueueFlags_Graphics | DkQueueFlags_DisableZcull;
-  const bool lsfg_prepared = prefs_get_bool("Wrapper/LSFGEnabled", false);
+  /* Always enable Compute so MAKO Scaler / SMAA and LSFG can run cleanly. */
+  qm.flags = DkQueueFlags_Graphics | DkQueueFlags_Compute | DkQueueFlags_DisableZcull;
+  const bool lsfg_prepared = SwitchLSFG_IsPrepared();
   /* Like SA2's double-buffer option, leave one image on scanout and one being
    * produced. Acquire then paces capture of the newest completed core bank,
    * rather than letting a third image queue another source frame. LSFG's real
-   * frame stays in its separate history pool: its two outputs are acquired and
+   * frame stays in its separate history pool: its outputs are acquired and
    * presented one at a time, so they can also use this shorter display queue. */
   const bool low_latency = prefs_get_bool("Wrapper/LowLatency", true);
   g_image_count = low_latency ? 2 : kMaxImages;
-  if (lsfg_prepared) qm.flags |= DkQueueFlags_Compute;
   qm.commandMemorySize = 512 * 1024; qm.flushThreshold = 64 * 1024;
   qm.perWarpScratchMemorySize = 65536;
   g_queue = dkQueueCreate(&qm);
@@ -638,14 +769,19 @@ extern "C" bool drastic_deko_renderer_init(const DrasticRuntimeConfig *config) {
       config->custom_shader, nullptr, 0) && config->video_filter == DRASTIC_FILTER_CUSTOM)
     return false;
   if (lsfg_prepared) {
-    std::string error;
-    const unsigned flow = prefs_get_float("Wrapper/LSFGFlowScale", 0.25f) == 0.5f ? 2 : 4;
-    g_lsfg = DrasticDekoLsfg::create(g_device, panel_width, panel_height,
-        prefs_get_bool("Wrapper/LSFGPerformance", true), flow,
-        drastic_renderer_lsfg_dll_path(), "sdmc:" CACHE_DIR "/lsfg-deko3d", error);
-    if (!g_lsfg) return fail(error.c_str());
-    g_lsfg->set_direct_outputs(images, g_image_count);
-    g_lsfg_requested = true;
+    const SwitchLSFGState st = SwitchLSFG_PollState();
+    g_lsfg_cur_perf = st.performance;
+    g_lsfg_cur_flow = flow_denom_for(st.flow_scale);
+    SwitchLSFGSchedulerConfig scfg{};
+    scfg.mode = st.mode;
+    scfg.multiplier = st.multiplier;
+    scfg.targetFps = st.target_fps;
+    scfg.displayRefreshHz = SwitchLSFG_DisplayRefreshHz();
+    g_lsfg_cur_capacity = SwitchLSFGScheduler::RequiredGeneratedCapacity(scfg);
+    g_lsfg_scheduler.Configure(scfg);
+    SwitchLSFG_SetStatus(true, false, false);
+    /* Pre-warm shader cache in the background so LSFG starts seamlessly. */
+    lsfg_start_prep(st.performance);
   }
   std::printf("Deko3D initialized: %dx%d, %u swapchain images, low latency %s, direct core framebuffer DMA\n",
               panel_width, panel_height, g_image_count, low_latency ? "on" : "off");
@@ -660,7 +796,7 @@ extern "C" void drastic_deko_renderer_present(const DrasticRuntimeConfig *config
   if (dkQueueIsInErrorState(g_queue)) {
     g_failed = true; fail("Native graphics queue failed"); require_healthy_renderer(); return;
   }
-  Slot &s = g_slots[g_frames % kSlots];
+  Slot &s = g_slots[g_slot_cursor++ % kSlots];
   if (!begin(s)) { require_healthy_renderer(); return; }
   /* DMA writes must wait for the previous frame's texture reads. */
   dkCmdBufBarrier(s.cmd, DkBarrier_Full, DkInvalidateFlags_L2Cache);
@@ -691,18 +827,101 @@ extern "C" void drastic_deko_renderer_present(const DrasticRuntimeConfig *config
   if (consume_core_frame) drastic_native_frame_acquired();
   state(s);
   bool ok = update_overlay(s, overlay);
+  bool layout_changed = false;
   if (g_filter != config->video_filter) {
     g_filter_valid[0] = g_filter_valid[1] = false;
     g_filter = config->video_filter;
-    if (g_lsfg) g_lsfg->reset();
+    layout_changed = true;
   }
-  if (g_lsfg && (g_lsfg_screen_count != config->screen_count ||
+  if (g_lsfg_screen_count != config->screen_count ||
       g_lsfg_rotation != config->rotation ||
-      std::memcmp(g_lsfg_rects, config->screens, sizeof(g_lsfg_rects)))) {
-    g_lsfg->reset();
+      std::memcmp(g_lsfg_rects, config->screens, sizeof(g_lsfg_rects))) {
     g_lsfg_screen_count = config->screen_count; g_lsfg_rotation = config->rotation;
     std::memcpy(g_lsfg_rects, config->screens, sizeof(g_lsfg_rects));
+    layout_changed = true;
   }
+
+  /* Poll LSFG runtime settings, background prep thread, and scheduler. */
+  SwitchLSFGFramePlan lsfg_plan{};
+  bool lsfg_session_active = false;
+  if (SwitchLSFG_IsPrepared()) {
+    lsfg_poll_prep();
+    const SwitchLSFGState st = SwitchLSFG_PollState();
+    SwitchLSFGSchedulerConfig scfg{};
+    scfg.mode = st.mode;
+    scfg.multiplier = st.multiplier;
+    scfg.targetFps = st.target_fps;
+    scfg.displayRefreshHz = SwitchLSFG_DisplayRefreshHz();
+    g_lsfg_scheduler.Configure(scfg);
+
+    const unsigned flow_denom = flow_denom_for(st.flow_scale);
+    const unsigned capacity = SwitchLSFGScheduler::RequiredGeneratedCapacity(scfg);
+    const bool perf_changed = (st.performance != g_lsfg_cur_perf);
+    const bool cfg_changed = perf_changed || (flow_denom != g_lsfg_cur_flow) ||
+                             (capacity != g_lsfg_cur_capacity);
+    const bool speed_changed = (st.speed_control_state != g_lsfg_cur_speed);
+    if (cfg_changed) {
+      lsfg_destroy_session();
+      g_lsfg_scheduler.Reset();
+      g_lsfg_session_failed = false;
+      if (perf_changed && g_lsfg_prep_running && g_lsfg_prep_job &&
+          g_lsfg_prep_job->performance != st.performance) {
+        g_lsfg_prep_job->cancel.store(true, std::memory_order_release);
+      }
+    }
+    g_lsfg_cur_perf = st.performance;
+    g_lsfg_cur_flow = flow_denom;
+    g_lsfg_cur_capacity = capacity;
+    g_lsfg_cur_speed = st.speed_control_state;
+
+    const unsigned cache_idx = st.performance ? 1u : 0u;
+    if (st.reset_session) {
+      g_lsfg_session_failed = false;
+      g_lsfg_cache[cache_idx].failed = false;
+    }
+    if (layout_changed || st.reset_session || speed_changed) {
+      g_lsfg_scheduler.Reset();
+      if (g_lsfg) g_lsfg->reset();
+    }
+
+    bool preparing = false;
+    if (st.enabled && !g_lsfg && !g_lsfg_session_failed && !g_lsfg_cache[cache_idx].failed) {
+      if (!g_lsfg_cache[cache_idx].directory.empty()) {
+        std::string err;
+        g_lsfg = DrasticDekoLsfg::create(
+            g_device, panel_width, panel_height, st.performance, flow_denom,
+            SwitchLSFG_DllPath(), SwitchLSFG_DekoCacheRoot(), err,
+            capacity, g_lsfg_cache[cache_idx].directory.c_str());
+        if (g_lsfg) {
+          const DkImage *imgs[kMaxImages]{};
+          for (unsigned i = 0; i < g_image_count; i++) imgs[i] = &g_present[i].image;
+          g_lsfg->set_direct_outputs(imgs, g_image_count);
+        } else {
+          g_lsfg_session_failed = true;
+          std::printf("%s\n", err.c_str());
+        }
+      } else {
+        lsfg_start_prep(st.performance);
+        preparing = g_lsfg_prep_running;
+      }
+    } else if (g_lsfg_prep_running && st.enabled) {
+      preparing = true;
+    }
+
+    const bool ready_to_run = (g_lsfg != nullptr) && st.active && consume_core_frame;
+    lsfg_plan = g_lsfg_scheduler.Evaluate(
+        monotonic_sec(), ready_to_run, consume_core_frame,
+        st.speed_control_state, layout_changed || st.reset_session);
+    if (lsfg_plan.resetHistory && g_lsfg) g_lsfg->reset();
+    lsfg_session_active = ready_to_run && lsfg_plan.updateHistory;
+    if (!lsfg_session_active && g_lsfg && (!st.active || !consume_core_frame))
+      g_lsfg->reset();
+    const bool available = !g_lsfg_cache[cache_idx].failed && !g_lsfg_session_failed;
+    SwitchLSFG_SetStatus(available, lsfg_plan.highRatePassthrough, preparing);
+  } else {
+    SwitchLSFG_SetStatus(false, false, false);
+  }
+
   bool needed[2]{};
   for (int i = 0; i < config->screen_count && i < 3; i++)
     if (unsigned(config->screens[i].screen) < 2) needed[config->screens[i].screen] = true;
@@ -710,31 +929,49 @@ extern "C" void drastic_deko_renderer_present(const DrasticRuntimeConfig *config
     if (needed[screen] && g_screen[screen] && g_screen[screen]->valid)
       ok = filter_screen(s, screen, *config);
   Image &out = g_present[image_index];
-  const bool generating = g_lsfg && g_lsfg_requested && consume_core_frame;
-  if (g_lsfg && !generating) g_lsfg->reset();
   Image history;
-  if (generating) {
+  if (lsfg_session_active) {
     history.image = *g_lsfg->input();
     history.width = out.width; history.height = out.height;
   }
-  Image &scene = generating ? history : out;
+  Image &scene = lsfg_session_active ? history : out;
   target(s, scene, true, true);
   for (int i = 0; i < config->screen_count && i < 3 && ok; i++)
     ok = final_screen(s, scene, config->screens[i], *config);
-  const DkImage *generated = nullptr, *original = nullptr;
-  if (generating && ok) {
+
+  /* Open MAKO SMAA + MAKO Spatial Scaler (independent of LSFG & Lossless.dll). */
+  const SwitchMakoPostConfig mako = SwitchLSFG_GetMakoPostConfig();
+  if (ok && (mako.smaa_enabled || mako.scaler_enabled)) {
+    if (!g_mako && !g_mako_attempted) {
+      g_mako_attempted = true;
+      g_mako = DrasticDekoMako::create(g_device, g_queue);
+    }
+    if (g_mako && g_mako->apply(s.cmd, &scene.image, scene.width, scene.height,
+                                mako.smaa_enabled, mako.scaler_enabled,
+                                float(mako.scaler_sharpness) / 100.0f)) {
+      state(s);
+      target(s, scene);
+    }
+  }
+
+  const DkImage *generated_imgs[DrasticDekoLsfg::kMaxGeneratedFrames]{};
+  unsigned generated_count = 0;
+  const DkImage *original = nullptr;
+  if (lsfg_session_active && ok) {
     std::string error;
-    ok = g_lsfg->record(s.cmd, generated, original, error, image_index);
+    ok = g_lsfg->record_multi(s.cmd, lsfg_plan.timestamps.data(), lsfg_plan.count,
+                              generated_imgs, generated_count, original,
+                              error, image_index);
     if (!ok) fail(error.c_str());
     if (ok) {
-      const DkImage *present = generated ? generated : original;
-      if (present == &out.image) {
+      const DkImage *first_present = generated_count > 0 ? generated_imgs[0] : original;
+      if (first_present == &out.image) {
         /* Compute wrote the generated frame directly into out and already
          * issued a full barrier; restore graphics state before draw_ui(). */
         state(s);
         target(s, out);
       } else {
-        copy_frame(s, present, out);
+        copy_frame(s, first_present, out);
       }
     }
   }
@@ -744,11 +981,29 @@ extern "C" void drastic_deko_renderer_present(const DrasticRuntimeConfig *config
   dkQueuePresentImage(g_queue, g_swapchain, image_index);
   if (!ok) g_failed = true;
   require_healthy_renderer();
-  if (generated) {
-    /* VI permits only one acquired image. Present the interpolated frame first,
-     * then acquire its successor and present the preserved real frame. Keep a
-     * separate fenced data/command slot so neither submission is overwritten. */
-    Slot &restore = g_slots[(g_frames + 1) % kSlots];
+
+  unsigned presented_generated = 0;
+  if (generated_count > 0) {
+    /* Present remaining generated frames (for 3x/4x), then present the real frame. */
+    for (unsigned gi = 1; gi < generated_count; ++gi) {
+      Slot &extra = g_slots[g_slot_cursor++ % kSlots];
+      if (!begin(extra, 5000000000LL)) {
+        g_failed = true; fail("LSFG extra frame fence failed"); require_healthy_renderer();
+      }
+      const int extra_index = dkQueueAcquireImage(g_queue, g_swapchain);
+      if (extra_index < 0 || unsigned(extra_index) >= g_image_count) {
+        g_failed = true; fail("LSFG extra frame acquire failed"); require_healthy_renderer();
+      }
+      Image &dst = g_present[extra_index];
+      copy_frame(extra, generated_imgs[gi], dst);
+      if (!draw_ui(extra, dst, *config, overlay)) g_failed = true;
+      dkCmdBufBarrier(extra.cmd, DkBarrier_Full, 0);
+      submit(extra);
+      dkQueuePresentImage(g_queue, g_swapchain, extra_index);
+      require_healthy_renderer();
+    }
+    /* Acquire successor and present the preserved real frame. */
+    Slot &restore = g_slots[g_slot_cursor++ % kSlots];
     if (!begin(restore, 5000000000LL)) {
       g_failed = true; fail("LSFG original frame fence failed"); require_healthy_renderer();
     }
@@ -763,11 +1018,12 @@ extern "C" void drastic_deko_renderer_present(const DrasticRuntimeConfig *config
     submit(restore);
     dkQueuePresentImage(g_queue, g_swapchain, real_index);
     require_healthy_renderer();
+    presented_generated = generated_count;
   }
   if (consume_core_frame) {
     const Image *source = g_screen[0] ? g_screen[0] : g_screen[1];
     if (source) saltynx_set_resolution(source->width, source->height);
-    saltynx_frame(1);
+    saltynx_frame_count(1, 1u + presented_generated);
   }
   g_frames++;
 }
@@ -834,7 +1090,10 @@ extern "C" bool drastic_deko_renderer_set_custom_shader(const char *path,
   return true;
 }
 extern "C" void drastic_deko_renderer_suspend() {
-  idle(); if (g_lsfg) g_lsfg->reset(); g_suspended = true;
+  idle();
+  g_lsfg_scheduler.Reset();
+  if (g_lsfg) g_lsfg->reset();
+  g_suspended = true;
 }
 extern "C" void drastic_deko_renderer_resume() { g_suspended = false; g_overlay_generation = UINT64_MAX; }
 extern "C" void drastic_deko_renderer_detach_core() {
@@ -845,8 +1104,13 @@ extern "C" void drastic_deko_renderer_detach_core() {
   g_core_memory = nullptr; g_core_allocation = nullptr; g_attached = false;
 }
 extern "C" void drastic_deko_renderer_shutdown() {
+  lsfg_join_prep();
   drastic_deko_renderer_detach_core(); idle(); g_custom.reset();
-  g_lsfg.reset(); g_lsfg_requested = false;
+  g_mako.reset(); g_mako_attempted = false;
+  g_lsfg.reset(); g_lsfg_scheduler.Reset();
+  for (auto &c : g_lsfg_cache) c = {};
+  g_lsfg_session_failed = false;
+  SwitchLSFG_SetStatus(false, false, false);
   g_lsfg_screen_count = g_lsfg_rotation = -1;
   if (g_swapchain) dkSwapchainDestroy(g_swapchain);
   g_swapchain = nullptr;
@@ -873,12 +1137,11 @@ extern "C" void drastic_deko_renderer_shutdown() {
   g_filter_valid[0] = g_filter_valid[1] = false; g_filter = -1;
 }
 extern "C" unsigned drastic_deko_renderer_frame_count() { return g_frames; }
-extern "C" bool drastic_deko_renderer_lsfg_available() { return g_lsfg != nullptr; }
-extern "C" bool drastic_deko_renderer_lsfg_enabled() { return g_lsfg && g_lsfg_requested; }
+extern "C" bool drastic_deko_renderer_lsfg_available() { return SwitchLSFG_IsPrepared() && SwitchLSFG_IsAvailable(); }
+extern "C" bool drastic_deko_renderer_lsfg_enabled() { return SwitchLSFG_IsEnabled(); }
 extern "C" bool drastic_deko_renderer_lsfg_request_enabled(bool enabled) {
-  if (enabled && !g_lsfg) return false;
-  if (g_lsfg && enabled != g_lsfg_requested) g_lsfg->reset();
-  g_lsfg_requested = enabled;
+  if (enabled && !SwitchLSFG_IsPrepared()) return false;
+  SwitchLSFG_RequestEnabled(enabled);
   return true;
 }
 extern "C" const char *drastic_deko_renderer_last_error() { return g_error; }

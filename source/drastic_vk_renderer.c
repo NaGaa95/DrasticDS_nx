@@ -51,7 +51,10 @@
 #include "drastic_smaa_search_rgb_bin.h"
 #include "drastic_vk_frag_bin.h"
 #include "drastic_vk_vert_bin.h"
+#include <time.h>
 #include "lsfg_bridge.h"
+#include "mako_vk.h"
+#include "SwitchLSFG.h"
 #include "prefs.h"
 
 #define MAX_SWAP_IMAGES 8
@@ -216,13 +219,25 @@ static uint32_t g_custom_draw_count;
 static char g_renderer_error[512];
 
 static LsfgNxRuntime *g_lsfg_runtime;
+static LsfgSchedulerC *g_lsfg_scheduler;
+static MakoVkRuntime *g_mako_runtime;
+static int g_mako_init_attempted;
+static int g_mako_swapchain_compatible;
 static int g_lsfg_init_attempted;
 static int g_lsfg_device_capable;
 static int g_lsfg_swapchain_compatible;
 static int g_lsfg_pipeline_prepared;
-static int g_lsfg_enabled_requested;
-static int g_lsfg_runtime_available;
+static float g_lsfg_cur_flow = 0.25f;
+static bool g_lsfg_cur_perf = true;
+static uint32_t g_lsfg_cur_capacity = 1;
+static uint32_t g_lsfg_cur_speed = 0;
 static int g_low_latency;
+
+static double vk_monotonic_sec(void) {
+  struct timespec ts;
+  clock_gettime(CLOCK_MONOTONIC, &ts);
+  return (double)ts.tv_sec + (double)ts.tv_nsec * 1e-9;
+}
 
 static int vk_ok(VkResult result) { return result >= 0; }
 
@@ -232,18 +247,6 @@ static void set_renderer_error(const char *format, ...) {
   vsnprintf(g_renderer_error, sizeof(g_renderer_error), format, arguments);
   va_end(arguments);
   g_renderer_error[sizeof(g_renderer_error) - 1] = '\0';
-}
-
-static int lsfg_requested(void) {
-  return __atomic_load_n(&g_lsfg_enabled_requested, __ATOMIC_ACQUIRE);
-}
-
-static int file_readable(const char *path) {
-  if (!path || !path[0]) return 0;
-  FILE *file = fopen(path, "rb");
-  if (!file) return 0;
-  fclose(file);
-  return 1;
 }
 
 static int texture_of_size(int hires, int screen, DrasticDfxTextureRole role) {
@@ -488,30 +491,32 @@ static int create_swapchain(void) {
   VkImageUsageFlags image_usage = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT;
 
   g_lsfg_swapchain_compatible = 0;
-  __atomic_store_n(&g_lsfg_runtime_available, 0, __ATOMIC_RELEASE);
-  if (g_lsfg_pipeline_prepared) {
-    const VkImageUsageFlags transfer_usage =
-        VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT;
-    const VkFormatFeatureFlags transfer_features =
-        VK_FORMAT_FEATURE_TRANSFER_SRC_BIT |
-        VK_FORMAT_FEATURE_TRANSFER_DST_BIT;
-    VkFormatProperties swapchain_properties;
-    VkFormatProperties rgba_properties;
-    vkGetPhysicalDeviceFormatProperties(g_physical, g_format,
-                                        &swapchain_properties);
-    vkGetPhysicalDeviceFormatProperties(g_physical,
-                                        VK_FORMAT_R8G8B8A8_UNORM,
-                                        &rgba_properties);
-    if (!g_lsfg_device_capable ||
-        (capabilities.supportedUsageFlags & transfer_usage) !=
-            transfer_usage ||
-        (swapchain_properties.optimalTilingFeatures & transfer_features) !=
-            transfer_features ||
-        (rgba_properties.optimalTilingFeatures & transfer_features) !=
-            transfer_features)
-      return 0;
-
+  g_mako_swapchain_compatible = 0;
+  const VkImageUsageFlags transfer_usage =
+      VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT;
+  const VkFormatFeatureFlags transfer_features =
+      VK_FORMAT_FEATURE_TRANSFER_SRC_BIT |
+      VK_FORMAT_FEATURE_TRANSFER_DST_BIT;
+  VkFormatProperties swapchain_properties;
+  VkFormatProperties rgba_properties;
+  vkGetPhysicalDeviceFormatProperties(g_physical, g_format,
+                                      &swapchain_properties);
+  vkGetPhysicalDeviceFormatProperties(g_physical,
+                                      VK_FORMAT_R8G8B8A8_UNORM,
+                                      &rgba_properties);
+  const int transfer_supported =
+      (capabilities.supportedUsageFlags & transfer_usage) == transfer_usage &&
+      (swapchain_properties.optimalTilingFeatures & transfer_features) ==
+          transfer_features &&
+      (rgba_properties.optimalTilingFeatures & transfer_features) ==
+          transfer_features;
+  if (transfer_supported) {
     image_usage |= transfer_usage;
+    g_mako_swapchain_compatible = 1;
+  }
+  if (g_lsfg_pipeline_prepared) {
+    if (!g_lsfg_device_capable || !transfer_supported)
+      return 0;
     /* Preserve NetherSX2's no-pacing headroom request. The surface maximum
      * still wins, and LSFG validates that at least three images were exposed. */
     requested += 2;
@@ -549,7 +554,7 @@ static int create_swapchain(void) {
     return 0;
   if (g_lsfg_pipeline_prepared && g_image_count < 3) return 0;
   if (g_lsfg_swapchain_compatible)
-    __atomic_store_n(&g_lsfg_runtime_available, 1, __ATOMIC_RELEASE);
+    SwitchLSFG_SetStatus(true, false, false);
   return 1;
 }
 
@@ -2323,7 +2328,7 @@ static int record_commands(VkCommandBuffer command, uint32_t image_index,
   return vk_ok(vkEndCommandBuffer(command));
 }
 
-static int lsfg_try_create(void) {
+static int lsfg_try_create(float flow_scale, bool performance, uint32_t capacity) {
   if (g_lsfg_runtime) return 1;
   if (g_lsfg_init_attempted || !g_lsfg_swapchain_compatible ||
       !g_lsfg_device_capable || !g_instance || !g_physical || !g_device ||
@@ -2331,8 +2336,7 @@ static int lsfg_try_create(void) {
     return 0;
 
   g_lsfg_init_attempted = 1;
-  float flow_scale = prefs_get_float("Wrapper/LSFGFlowScale", 0.25f);
-  if (flow_scale != 0.25f && flow_scale != 0.5f)
+  if (flow_scale != 0.25f && flow_scale != 0.5f && flow_scale != 1.0f)
     flow_scale = 0.25f;
 
   const LsfgNxCreateInfo info = {
@@ -2346,16 +2350,42 @@ static int lsfg_try_create(void) {
     .extent = g_extent,
     .swapchain_images = g_swap_images,
     .swapchain_image_count = g_image_count,
-    .shader_dll_path = drastic_renderer_lsfg_dll_path(),
+    .shader_dll_path = SwitchLSFG_DllPath(),
+    .pipeline_cache_path = SwitchLSFG_VkPipelineCachePath(),
     .flow_scale = flow_scale,
-    .performance_mode = prefs_get_bool("Wrapper/LSFGPerformance", true),
+    .performance_mode = performance,
+    .max_generated_frames = capacity ? capacity : 1u,
+    .allow_fp16 = false,
   };
   g_lsfg_runtime = lsfg_nx_create(&info);
   return g_lsfg_runtime != NULL;
 }
 
+static int mako_try_create(void) {
+  if (g_mako_runtime) return 1;
+  if (g_mako_init_attempted || !g_mako_swapchain_compatible ||
+      !g_instance || !g_physical || !g_device || !g_queue || !g_image_count)
+    return 0;
+  g_mako_init_attempted = 1;
+  const MakoVkCreateInfo info = {
+    .instance = g_instance,
+    .physical_device = g_physical,
+    .device = g_device,
+    .queue = g_queue,
+    .queue_family_index = g_queue_family,
+    .get_instance_proc_addr = vkGetInstanceProcAddr,
+    .extent = g_extent,
+    .swapchain_format = g_format,
+    .swapchain_images = g_swap_images,
+    .swapchain_image_count = g_image_count,
+  };
+  g_mako_runtime = mako_vk_create(&info);
+  return g_mako_runtime != NULL;
+}
+
 bool drastic_renderer_init(const DrasticRuntimeConfig *config) {
   g_renderer_error[0] = '\0';
+  SwitchLSFG_Configure(false);
   g_ds_width = config &&
       (config->core_config & (UINT64_C(1) << 41)) ? 512 : 256;
   g_ds_height = g_ds_width * 3 / 4;
@@ -2367,9 +2397,7 @@ bool drastic_renderer_init(const DrasticRuntimeConfig *config) {
     set_renderer_error("Could not allocate Vulkan screen capture buffers.");
     return false;
   }
-  int lsfg_launch_enabled =
-      prefs_get_bool("Wrapper/LSFGEnabled", false) &&
-      file_readable(drastic_renderer_lsfg_dll_path());
+  int lsfg_launch_enabled = SwitchLSFG_IsPrepared() ? 1 : 0;
   if (lsfg_launch_enabled && !enable_nvk_no_cbuf())
     lsfg_launch_enabled = 0;
   g_lsfg_pipeline_prepared = lsfg_launch_enabled;
@@ -2381,11 +2409,12 @@ bool drastic_renderer_init(const DrasticRuntimeConfig *config) {
    * renderer, including when LSFG is toggled from the in-game overlay. */
   g_low_latency = config && config->low_latency &&
                   !lsfg_launch_enabled;
-  __atomic_store_n(&g_lsfg_enabled_requested, 0, __ATOMIC_RELEASE);
-  __atomic_store_n(&g_lsfg_runtime_available, 0, __ATOMIC_RELEASE);
   g_lsfg_init_attempted = 0;
   g_lsfg_device_capable = 0;
   g_lsfg_swapchain_compatible = 0;
+  g_mako_init_attempted = 0;
+  g_mako_swapchain_compatible = 0;
+  g_lsfg_scheduler = SwitchLSFG_SchedulerCreate();
   g_filtered_filter = DRASTIC_FILTER_COUNT;
   g_filter_valid[0] = g_filter_valid[1] = 0;
   g_frames = 0;
@@ -2583,13 +2612,30 @@ void drastic_renderer_present(const DrasticRuntimeConfig *config,
   if (consume_core_frame && !capture_with_3d)
     capture_core_frame(core_render, env, clazz, &core_frame_consumed, NULL);
 
-  /* Complete the LSFG -> native-present handoff before acquiring or writing
-   * the first ordinary frame. Destroying the backend later, after the native
-   * submission was already queued, allowed the tail of LSFG's two-present
-   * sequence to overlap that submission and produced a visibly dirty frame. */
-  if (!lsfg_requested() && g_lsfg_runtime) {
+  /* Complete the LSFG -> native-present handoff or rebuild when settings change. */
+  LsfgStateC lsfg_state;
+  SwitchLSFG_PollStateC(&lsfg_state);
+  const uint32_t lsfg_capacity = SwitchLSFG_RequiredGeneratedCapacity(
+      lsfg_state.mode, lsfg_state.multiplier, SwitchLSFG_DisplayRefreshHz());
+  const int lsfg_cfg_changed =
+      g_lsfg_runtime &&
+      (lsfg_state.flow_scale != g_lsfg_cur_flow ||
+       lsfg_state.performance != g_lsfg_cur_perf ||
+       lsfg_capacity != g_lsfg_cur_capacity);
+  if ((!lsfg_state.enabled || lsfg_cfg_changed) && g_lsfg_runtime) {
     lsfg_destroy_runtime();
     g_lsfg_init_attempted = 0;
+    if (g_lsfg_scheduler) SwitchLSFG_SchedulerReset(g_lsfg_scheduler);
+  }
+  if (lsfg_state.reset_session) {
+    g_lsfg_init_attempted = 0;
+    if (g_lsfg_scheduler) SwitchLSFG_SchedulerReset(g_lsfg_scheduler);
+    if (g_lsfg_runtime) lsfg_nx_reset_history(g_lsfg_runtime);
+  }
+  if (lsfg_state.speed_control_state != g_lsfg_cur_speed) {
+    g_lsfg_cur_speed = lsfg_state.speed_control_state;
+    if (g_lsfg_scheduler) SwitchLSFG_SchedulerReset(g_lsfg_scheduler);
+    if (g_lsfg_runtime) lsfg_nx_reset_history(g_lsfg_runtime);
   }
 
   const uint32_t slot_index = g_frame_slot_cursor;
@@ -2680,24 +2726,73 @@ void drastic_renderer_present(const DrasticRuntimeConfig *config,
   frame->pending = 1;
   g_frame_slot_cursor = (slot_index + 1) % g_frame_slot_count;
   if (upload_overlay) g_overlay_generation = overlay->generation;
+  /* Open MAKO SMAA + MAKO Spatial Scaler (independent of LSFG & Lossless.dll). */
+  VkSemaphore present_wait_sem = frame->rendered;
+  const bool mako_smaa = SwitchLSFG_GetMakoSMAA();
+  const bool mako_scaler = SwitchLSFG_GetMakoScaler();
+  if ((mako_smaa || mako_scaler) && mako_try_create()) {
+    VkSemaphore mako_done = VK_NULL_HANDLE;
+    if (mako_vk_apply(g_mako_runtime, g_queue, image_index, 1, &present_wait_sem,
+                      mako_smaa, mako_scaler,
+                      (float)SwitchLSFG_GetMakoSharpness() / 100.0f,
+                      &mako_done) &&
+        mako_done != VK_NULL_HANDLE) {
+      present_wait_sem = mako_done;
+    }
+  }
+
   const VkPresentInfoKHR present = {
     .sType = VK_STRUCTURE_TYPE_PRESENT_INFO_KHR,
     .waitSemaphoreCount = 1,
-    .pWaitSemaphores = &frame->rendered,
+    .pWaitSemaphores = &present_wait_sem,
     .swapchainCount = 1,
     .pSwapchains = &g_swapchain,
     .pImageIndices = &image_index,
   };
-  const int requested = lsfg_requested();
-  if (requested) {
-    if (!g_lsfg_swapchain_compatible || !lsfg_try_create()) return;
-    VkResult present_result = VK_ERROR_INITIALIZATION_FAILED;
-    if (!lsfg_nx_present(g_lsfg_runtime, g_queue, &present,
-                         &present_result))
-      return;
-    if (present_result != VK_SUCCESS &&
-        present_result != VK_SUBOPTIMAL_KHR)
-      return;
+
+  uint32_t presented_generated = 0;
+  const int lsfg_ready = g_lsfg_pipeline_prepared && g_lsfg_swapchain_compatible &&
+                         g_lsfg_device_capable && g_image_count >= 3;
+  LsfgFramePlanC plan = {0};
+  if (lsfg_ready && g_lsfg_scheduler) {
+    SwitchLSFG_SchedulerConfigure(g_lsfg_scheduler, lsfg_state.mode,
+                                  lsfg_state.multiplier, lsfg_state.target_fps,
+                                  SwitchLSFG_DisplayRefreshHz());
+    SwitchLSFG_SchedulerEvaluate(
+        g_lsfg_scheduler, vk_monotonic_sec(),
+        lsfg_state.active && consume_core_frame, consume_core_frame,
+        lsfg_state.speed_control_state, lsfg_state.reset_session, &plan);
+    if (plan.reset_history && g_lsfg_runtime)
+      lsfg_nx_reset_history(g_lsfg_runtime);
+    SwitchLSFG_SetStatus(true, plan.high_rate_passthrough, false);
+  } else {
+    SwitchLSFG_SetStatus(false, false, false);
+  }
+
+  if (lsfg_ready && lsfg_state.active && consume_core_frame && plan.update_history) {
+    if (!g_lsfg_runtime) {
+      if (lsfg_try_create(lsfg_state.flow_scale, lsfg_state.performance, lsfg_capacity)) {
+        g_lsfg_cur_flow = lsfg_state.flow_scale;
+        g_lsfg_cur_perf = lsfg_state.performance;
+        g_lsfg_cur_capacity = lsfg_capacity;
+      }
+    }
+    if (g_lsfg_runtime) {
+      VkResult present_result = VK_ERROR_INITIALIZATION_FAILED;
+      if (!lsfg_nx_present(g_lsfg_runtime, g_queue, &present,
+                           plan.timestamps, plan.count,
+                           &presented_generated, &present_result))
+        return;
+      if (present_result != VK_SUCCESS &&
+          present_result != VK_SUBOPTIMAL_KHR)
+        return;
+    } else {
+      SwitchLSFG_SetStatus(false, false, false);
+      const VkResult present_result = vkQueuePresentKHR(g_queue, &present);
+      if (present_result != VK_SUCCESS &&
+          present_result != VK_SUBOPTIMAL_KHR)
+        return;
+    }
   } else {
     const VkResult present_result = vkQueuePresentKHR(g_queue, &present);
     if (present_result != VK_SUCCESS &&
@@ -2709,7 +2804,7 @@ void drastic_renderer_present(const DrasticRuntimeConfig *config,
       saltynx_set_resolution(GPU3D_WIDTH * g_gpu3d_scale, GPU3D_LINES * g_gpu3d_scale);
     else
       saltynx_set_resolution(g_ds_width, g_ds_height);
-    saltynx_frame(3);
+    saltynx_frame_count(3, 1u + presented_generated);
   }
   g_frames++;
 }
@@ -2717,6 +2812,8 @@ void drastic_renderer_present(const DrasticRuntimeConfig *config,
 void drastic_renderer_suspend(void) {
   if (!g_device) return;
   if (vkDeviceWaitIdle(g_device) != VK_SUCCESS) return;
+  if (g_lsfg_scheduler) SwitchLSFG_SchedulerReset(g_lsfg_scheduler);
+  if (g_lsfg_runtime) lsfg_nx_reset_history(g_lsfg_runtime);
   for (uint32_t index = 0; index < g_frame_slot_count; index++)
     g_frame_slots[index].pending = 0;
 }
@@ -2731,13 +2828,22 @@ void drastic_renderer_resume(void) {
 void drastic_renderer_shutdown(void) {
   if (g_device) vkDeviceWaitIdle(g_device);
   lsfg_destroy_runtime();
+  if (g_mako_runtime) {
+    mako_vk_destroy(g_mako_runtime);
+    g_mako_runtime = NULL;
+  }
+  if (g_lsfg_scheduler) {
+    SwitchLSFG_SchedulerDestroy(g_lsfg_scheduler);
+    g_lsfg_scheduler = NULL;
+  }
+  g_mako_init_attempted = 0;
+  g_mako_swapchain_compatible = 0;
   g_lsfg_init_attempted = 0;
   g_lsfg_device_capable = 0;
   g_lsfg_swapchain_compatible = 0;
   g_lsfg_pipeline_prepared = 0;
   g_low_latency = 0;
-  __atomic_store_n(&g_lsfg_runtime_available, 0, __ATOMIC_RELEASE);
-  __atomic_store_n(&g_lsfg_enabled_requested, 0, __ATOMIC_RELEASE);
+  SwitchLSFG_SetStatus(false, false, false);
   if (g_device) {
     destroy_hires();
     if (g_gpu3d_ready) drastic_gpu3d_vk_shutdown();
@@ -2819,14 +2925,13 @@ void drastic_renderer_shutdown(void) {
 unsigned drastic_renderer_frame_count(void) { return g_frames; }
 
 bool drastic_renderer_lsfg_available(void) {
-  return __atomic_load_n(&g_lsfg_runtime_available, __ATOMIC_ACQUIRE) != 0;
+  return SwitchLSFG_IsPrepared() && SwitchLSFG_IsAvailable();
 }
 
-bool drastic_renderer_lsfg_enabled(void) { return lsfg_requested() != 0; }
+bool drastic_renderer_lsfg_enabled(void) { return SwitchLSFG_IsEnabled(); }
 
 bool drastic_renderer_lsfg_request_enabled(bool enabled) {
-  if (enabled && !drastic_renderer_lsfg_available()) return false;
-  __atomic_store_n(&g_lsfg_enabled_requested, enabled != 0,
-                   __ATOMIC_RELEASE);
+  if (enabled && !SwitchLSFG_IsPrepared()) return false;
+  SwitchLSFG_RequestEnabled(enabled);
   return true;
 }

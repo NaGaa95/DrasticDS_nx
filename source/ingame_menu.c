@@ -13,6 +13,7 @@
 #include "drastic_cheevos.h"
 #include "drastic_gpu3d.h"
 #include "drastic_renderer.h"
+#include "lsfg/SwitchLSFG.h"
 #include "drastic_background.h"
 #include "drastic_background_files.h"
 #include "ingame_menu.h"
@@ -38,6 +39,7 @@ enum MenuPage {
   MENU_BACKGROUND_PICKER,
   MENU_EMULATION,
   MENU_AUDIO_INPUT,
+  MENU_FRAMEGEN,
   MENU_LAYOUT_EDITOR,
   MENU_PAGE_COUNT,
 };
@@ -59,6 +61,7 @@ struct DrasticIngameMenu {
   int selection[MENU_PAGE_COUNT];
   int scroll[MENU_PAGE_COUNT];
   int open;
+  int lsfg_last_preparing;
   bool lid_closed;
   int exit_requested;
   int redraw;
@@ -690,25 +693,55 @@ enum MainMenuItem {
   MAIN_CHEATS,
   MAIN_ACHIEVEMENTS,
   MAIN_DISPLAY,
-  MAIN_EMULATION,
-  MAIN_AUDIO_INPUT,
 #ifdef USE_VULKAN
   MAIN_LSFG,
 #endif
+  MAIN_EMULATION,
+  MAIN_AUDIO_INPUT,
   MAIN_RESET,
   MAIN_QUIT,
   MAIN_ITEM_COUNT,
 };
 
+static bool framegen_backend_supported(void) {
+  return drastic_renderer_is_deko3d() || drastic_renderer_is_vulkan();
+}
+
+static void framegen_summary(char *out, size_t size) {
+  if (!framegen_backend_supported()) {
+    snprintf(out, size, "Unavailable");
+    return;
+  }
+  if (SwitchLSFG_IsPreparing()) {
+    snprintf(out, size, "Preparing");
+    return;
+  }
+  const bool lsfg_on = SwitchLSFG_IsEnabled();
+  const bool mako_on = SwitchLSFG_GetMakoScaler() || SwitchLSFG_GetMakoSMAA();
+  if (lsfg_on && mako_on)
+    snprintf(out, size, "LSFG + MAKO");
+  else if (lsfg_on)
+    snprintf(out, size, "%s",
+             SwitchLSFG_IsHighRatePassthrough() ? "Native rate" : "LSFG");
+  else if (mako_on)
+    snprintf(out, size, "MAKO");
+  else
+    snprintf(out, size, "Off");
+}
+
 static int main_item_available(int item) {
 #ifdef USE_VULKAN
-  if (item == MAIN_LSFG) return drastic_renderer_lsfg_available();
+  if (item == MAIN_LSFG) return framegen_backend_supported();
 #endif
   if (item == MAIN_ACHIEVEMENTS) return drastic_cheevos_available();
   return 1;
 }
 
 static void render_main(DrasticIngameMenu *menu) {
+#ifdef USE_VULKAN
+  char fg_summary[32];
+  framegen_summary(fg_summary, sizeof(fg_summary));
+#endif
   const MenuRow rows[MAIN_ITEM_COUNT] = {
     [MAIN_RESUME] = {.label = "Resume Game"},
     [MAIN_LID] = {.label = menu->lid_closed ? "Open DS lid" : "Close DS lid"},
@@ -716,15 +749,14 @@ static void render_main(DrasticIngameMenu *menu) {
     [MAIN_CHEATS] = {.label = "Cheats", .type = ROW_LINK},
     [MAIN_ACHIEVEMENTS] = {.label = "Achievements", .type = ROW_LINK},
     [MAIN_DISPLAY] = {.label = "Screen layout & filters", .type = ROW_LINK},
-    [MAIN_EMULATION] = {.label = "Emulation options", .type = ROW_LINK},
-    [MAIN_AUDIO_INPUT] = {.label = "Audio, input & motion", .type = ROW_LINK},
 #ifdef USE_VULKAN
-    [MAIN_LSFG] = main_item_available(MAIN_LSFG)
-        ? (MenuRow){.label = "Frame generation", .type = ROW_TOGGLE,
-                    .on = drastic_renderer_lsfg_enabled()}
+    [MAIN_LSFG] = framegen_backend_supported()
+        ? (MenuRow){.label = "Frame generation", .value = fg_summary, .type = ROW_LINK}
         : (MenuRow){.label = "Frame generation", .value = "Unavailable",
                     .unavailable = true},
 #endif
+    [MAIN_EMULATION] = {.label = "Emulation options", .type = ROW_LINK},
+    [MAIN_AUDIO_INPUT] = {.label = "Audio, input & motion", .type = ROW_LINK},
     [MAIN_RESET] = {.label = "Reset game"},
     [MAIN_QUIT] = {.label = "Quit to launcher"},
   };
@@ -1421,6 +1453,248 @@ static void render_layout_editor(DrasticIngameMenu *menu) {
                 "A  Save     B  Cancel");
 }
 
+enum FrameGenItem {
+  FG_LSFG,
+  FG_MODE,
+  FG_MULTIPLIER,
+  FG_TARGET_FPS,
+  FG_FLOW,
+  FG_PERFORMANCE,
+  FG_MAKO_SCALER,
+  FG_MAKO_SHARPNESS,
+  FG_MAKO_SMAA,
+  FG_BACK,
+  FG_MAX_ITEMS,
+};
+
+static int build_framegen_items(enum FrameGenItem *items) {
+  int n = 0;
+  const bool prepared = framegen_backend_supported() && SwitchLSFG_IsPrepared();
+  items[n++] = FG_LSFG;
+  if (prepared) {
+    items[n++] = FG_MODE;
+    if (SwitchLSFG_GetMode() == LSFG_MODE_FIXED)
+      items[n++] = FG_MULTIPLIER;
+    else
+      items[n++] = FG_TARGET_FPS;
+    items[n++] = FG_FLOW;
+    items[n++] = FG_PERFORMANCE;
+  }
+  items[n++] = FG_MAKO_SCALER;
+  if (SwitchLSFG_GetMakoScaler())
+    items[n++] = FG_MAKO_SHARPNESS;
+  items[n++] = FG_MAKO_SMAA;
+  items[n++] = FG_BACK;
+  return n;
+}
+
+static void render_framegen(DrasticIngameMenu *menu) {
+  enum FrameGenItem items[FG_MAX_ITEMS];
+  const int count = build_framegen_items(items);
+  menu->selection[MENU_FRAMEGEN] =
+      clamp_int(menu->selection[MENU_FRAMEGEN], 0, count - 1);
+
+  const bool supported = framegen_backend_supported();
+  const bool prepared = supported && SwitchLSFG_IsPrepared();
+  const bool installed = SwitchLSFG_IsInstalled();
+  const bool available = prepared && SwitchLSFG_IsAvailable();
+  const bool preparing = SwitchLSFG_IsPreparing();
+  const bool lsfg_on = SwitchLSFG_IsEnabled();
+
+  char mult_buf[16], target_buf[24], sharp_buf[16];
+  snprintf(mult_buf, sizeof(mult_buf), "%ux", SwitchLSFG_GetMultiplier());
+  const uint32_t target_fps = SwitchLSFG_GetTargetFps();
+  if (target_fps == 0u) snprintf(target_buf, sizeof(target_buf), "Auto");
+  else snprintf(target_buf, sizeof(target_buf), "%u FPS", target_fps);
+  snprintf(sharp_buf, sizeof(sharp_buf), "%u%%", SwitchLSFG_GetMakoSharpness());
+
+  const float flow = SwitchLSFG_GetFlowScale();
+  const char *flow_label = flow >= 0.75f ? "Full" : (flow >= 0.375f ? "Half" : "Quarter");
+
+  MenuRow rows[FG_MAX_ITEMS];
+  for (int i = 0; i < count; ++i) {
+    switch (items[i]) {
+      case FG_LSFG:
+        if (!supported) {
+          rows[i] = (MenuRow){.label = "LSFG", .value = "Unsupported", .unavailable = true};
+        } else if (preparing) {
+          rows[i] = (MenuRow){.label = "LSFG", .value = "Preparing...", .type = ROW_TOGGLE,
+                              .on = lsfg_on};
+        } else if (!installed) {
+          rows[i] = (MenuRow){.label = "LSFG", .value = "Missing DLL", .unavailable = true};
+        } else if (!prepared) {
+          rows[i] = (MenuRow){.label = "LSFG", .value = "Off (restart)", .unavailable = true};
+        } else if (!available) {
+          rows[i] = (MenuRow){.label = "LSFG", .value = "Unavailable", .unavailable = true};
+        } else if (lsfg_on && SwitchLSFG_IsHighRatePassthrough()) {
+          rows[i] = (MenuRow){.label = "LSFG", .value = "Native rate", .type = ROW_TOGGLE,
+                              .on = true};
+        } else {
+          rows[i] = (MenuRow){.label = "LSFG", .type = ROW_TOGGLE, .on = lsfg_on};
+        }
+        break;
+      case FG_MODE:
+        rows[i] = (MenuRow){
+            .label = "Mode",
+            .value = SwitchLSFG_GetMode() == LSFG_MODE_FIXED ? "Fixed" : "Adaptive"};
+        break;
+      case FG_MULTIPLIER:
+        rows[i] = (MenuRow){.label = "Multiplier", .value = mult_buf};
+        break;
+      case FG_TARGET_FPS:
+        rows[i] = (MenuRow){.label = "Adaptive target", .value = target_buf};
+        break;
+      case FG_FLOW:
+        rows[i] = (MenuRow){.label = "Flow resolution", .value = flow_label};
+        break;
+      case FG_PERFORMANCE:
+        rows[i] = (MenuRow){.label = "Performance mode", .type = ROW_TOGGLE,
+                            .on = SwitchLSFG_GetPerformance()};
+        break;
+      case FG_MAKO_SCALER:
+        rows[i] = (MenuRow){.label = "MAKO Scaler", .type = ROW_TOGGLE,
+                            .on = SwitchLSFG_GetMakoScaler(), .unavailable = !supported};
+        break;
+      case FG_MAKO_SHARPNESS:
+        rows[i] = (MenuRow){.label = "MAKO Scaler sharpness", .value = sharp_buf,
+                            .unavailable = !supported};
+        break;
+      case FG_MAKO_SMAA:
+        rows[i] = (MenuRow){.label = "MAKO SMAA", .type = ROW_TOGGLE,
+                            .on = SwitchLSFG_GetMakoSMAA(), .unavailable = !supported};
+        break;
+      case FG_BACK:
+      default:
+        rows[i] = (MenuRow){.label = "Back"};
+        break;
+    }
+  }
+  const MenuPanel panel = draw_panel(640, count * MENU_ROW_STEP,
+                                     "Frame Generation",
+                                     "A  Toggle     Left / Right  Change     B  Back");
+  draw_rows(panel, menu->selection[MENU_FRAMEGEN], rows, count);
+  draw_status(menu, panel);
+}
+
+static void select_page(DrasticIngameMenu *menu, enum MenuPage page);
+static void navigate_list(DrasticIngameMenu *menu, int count, u64 pressed);
+
+static void update_framegen(DrasticIngameMenu *menu, u64 pressed) {
+  enum FrameGenItem items[FG_MAX_ITEMS];
+  const int count = build_framegen_items(items);
+  menu->selection[MENU_FRAMEGEN] =
+      clamp_int(menu->selection[MENU_FRAMEGEN], 0, count - 1);
+  navigate_list(menu, count, pressed);
+  if (pressed & HidNpadButton_B) {
+    select_page(menu, MENU_MAIN);
+    return;
+  }
+  const int dir = (pressed & HidNpadButton_Left) ? -1
+                : ((pressed & HidNpadButton_Right) ? 1 : 0);
+  const bool confirm = (pressed & HidNpadButton_A) != 0;
+  if (!dir && !confirm) return;
+
+  const enum FrameGenItem item = items[menu->selection[MENU_FRAMEGEN]];
+  const bool supported = framegen_backend_supported();
+  const bool prepared = supported && SwitchLSFG_IsPrepared();
+  const int step = dir ? dir : 1;
+
+  switch (item) {
+    case FG_LSFG:
+      if (!supported) {
+        set_status(menu, "Requires Deko3D or Vulkan");
+      } else if (!SwitchLSFG_IsInstalled()) {
+        set_status(menu, "Place Lossless.dll in sdmc:/config/lsfg/");
+      } else if (!prepared) {
+        set_status(menu, "Enable LSFG in launcher settings first");
+      } else {
+        const bool next = dir ? (dir > 0) : !SwitchLSFG_IsEnabled();
+        drastic_renderer_lsfg_request_enabled(next);
+        set_status(menu, "");
+      }
+      break;
+    case FG_MODE:
+      if (prepared) {
+        const bool next_fixed = SwitchLSFG_GetMode() != LSFG_MODE_FIXED;
+        save_string("Wrapper/LSFGMode", next_fixed ? "fixed" : "adaptive");
+        SwitchLSFG_ReloadRuntimeSettings();
+        set_status(menu, "");
+      }
+      break;
+    case FG_MULTIPLIER:
+      if (prepared) {
+        int m = (int)SwitchLSFG_GetMultiplier() + step;
+        if (m < 2) m = 4;
+        if (m > 4) m = 2;
+        save_int("Wrapper/LSFGMultiplier", m);
+        SwitchLSFG_ReloadRuntimeSettings();
+        set_status(menu, "");
+      }
+      break;
+    case FG_TARGET_FPS:
+      if (prepared) {
+        static const int targets[] = {0, 60};
+        const int cur = (int)SwitchLSFG_GetTargetFps();
+        const int next = (cur == 0) ? targets[1] : targets[0];
+        save_int("Wrapper/LSFGTargetFps", next);
+        SwitchLSFG_ReloadRuntimeSettings();
+        set_status(menu, "");
+      }
+      break;
+    case FG_FLOW:
+      if (prepared) {
+        static const char *const vals[] = {"0.25", "0.5", "1"};
+        const float cur = SwitchLSFG_GetFlowScale();
+        int idx = cur >= 0.75f ? 2 : (cur >= 0.375f ? 1 : 0);
+        idx = (idx + step + 3) % 3;
+        save_string("Wrapper/LSFGFlowScale", vals[idx]);
+        SwitchLSFG_ReloadRuntimeSettings();
+        set_status(menu, "");
+      }
+      break;
+    case FG_PERFORMANCE:
+      if (prepared) {
+        const bool next = dir ? (dir > 0) : !SwitchLSFG_GetPerformance();
+        save_bool("Wrapper/LSFGPerformance", next);
+        SwitchLSFG_ReloadRuntimeSettings();
+        set_status(menu, "");
+      }
+      break;
+    case FG_MAKO_SCALER:
+      if (supported) {
+        const bool next = dir ? (dir > 0) : !SwitchLSFG_GetMakoScaler();
+        save_bool("Wrapper/MakoScaler", next);
+        SwitchLSFG_ReloadRuntimeSettings();
+        set_status(menu, "");
+      }
+      break;
+    case FG_MAKO_SHARPNESS:
+      if (supported && SwitchLSFG_GetMakoScaler()) {
+        int v = (int)SwitchLSFG_GetMakoSharpness() + step * 5;
+        if (confirm && !dir) v = (v > 100) ? 0 : v;
+        else v = clamp_int(v, 0, 100);
+        save_int("Wrapper/MakoScalerSharpness", v);
+        SwitchLSFG_ReloadRuntimeSettings();
+        set_status(menu, "");
+      }
+      break;
+    case FG_MAKO_SMAA:
+      if (supported) {
+        const bool next = dir ? (dir > 0) : !SwitchLSFG_GetMakoSMAA();
+        save_bool("Wrapper/MakoSMAA", next);
+        SwitchLSFG_ReloadRuntimeSettings();
+        set_status(menu, "");
+      }
+      break;
+    case FG_BACK:
+      if (confirm) select_page(menu, MENU_MAIN);
+      return;
+    default:
+      break;
+  }
+  menu->redraw = 1;
+}
+
 static void render_menu(DrasticIngameMenu *menu) {
   if (!menu || !menu->open) return;
   overlay_begin();
@@ -1434,6 +1708,7 @@ static void render_menu(DrasticIngameMenu *menu) {
       render_preview_picker(menu,"Background",menu->backgrounds[menu->background_index].name); break;
     case MENU_EMULATION: render_emulation(menu); break;
     case MENU_AUDIO_INPUT: render_audio_input(menu); break;
+    case MENU_FRAMEGEN: render_framegen(menu); break;
     case MENU_LAYOUT_EDITOR: render_layout_editor(menu); break;
     default: render_main(menu); break;
   }
@@ -1506,19 +1781,13 @@ static void update_main(DrasticIngameMenu *menu, u64 pressed) {
     case MAIN_EMULATION: select_page(menu, MENU_EMULATION); break;
     case MAIN_AUDIO_INPUT: select_page(menu, MENU_AUDIO_INPUT); break;
 #ifdef USE_VULKAN
-    case MAIN_LSFG: {
-      if (!drastic_renderer_lsfg_available()) {
-        set_status(menu, "Frame generation is disabled for this session");
-        break;
+    case MAIN_LSFG:
+      if (!framegen_backend_supported()) {
+        set_status(menu, "Frame generation requires Deko3D or Vulkan");
+      } else {
+        select_page(menu, MENU_FRAMEGEN);
       }
-      const bool enabled = !drastic_renderer_lsfg_enabled();
-      if (!drastic_renderer_lsfg_request_enabled(enabled)) {
-        set_status(menu, "Frame generation could not be changed");
-        break;
-      }
-      set_status(menu, "");
       break;
-    }
 #endif
     case MAIN_RESET:
       if (menu->core.reset_ds) {
@@ -2353,6 +2622,13 @@ void drastic_menu_update(DrasticIngameMenu *menu, u64 held, u64 pressed,
       menu->redraw = 1;
     }
   }
+  if (menu->page == MENU_FRAMEGEN || menu->page == MENU_MAIN) {
+    const int prep = SwitchLSFG_IsPreparing() ? 1 : 0;
+    if (prep != menu->lsfg_last_preparing) {
+      menu->lsfg_last_preparing = prep;
+      menu->redraw = 1;
+    }
+  }
   if (menu->page == MENU_LAYOUT_EDITOR)
     reset_analog_navigation(menu);
   else
@@ -2366,6 +2642,7 @@ void drastic_menu_update(DrasticIngameMenu *menu, u64 held, u64 pressed,
     case MENU_BACKGROUND_PICKER: update_background_picker(menu, pressed); break;
     case MENU_EMULATION: update_emulation(menu, pressed); break;
     case MENU_AUDIO_INPUT: update_audio_input(menu, pressed); break;
+    case MENU_FRAMEGEN: update_framegen(menu, pressed); break;
     case MENU_LAYOUT_EDITOR:
       update_layout_editor(menu, held, pressed, left, right); break;
     default: update_main(menu, pressed); break;

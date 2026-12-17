@@ -24,6 +24,7 @@
 #include "drastic_gpu3d.h"
 #include "drastic_jit.h"
 #include "drastic_renderer.h"
+#include "lsfg/SwitchLSFG.h"
 #include "saltynx.h"
 #include "drastic_native_frame.h"
 #include "drastic_rotation.h"
@@ -1133,6 +1134,7 @@ int main(void) {
       controls.fast_forward = -1;
     }
     if (drastic_menu_is_open(menu)) {
+      SwitchLSFG_SetGameState(false, false);
       reset_runtime_fps_window(&hud);
       drastic_input_sampler_update_runtime(input_sampler, &runtime, false);
       DrasticInputSnapshot input;
@@ -1178,6 +1180,7 @@ int main(void) {
      * gameplay input independently while this render loop is blocked. */
     const int open_menu = process_input(
         &runtime, &controls, clazz, menu, input_sampler);
+    SwitchLSFG_SetGameState(true, controls.fast_forward != 0);
     wait_for_picture(clazz, &game);
     if (__atomic_load_n(&game.finished, __ATOMIC_ACQUIRE))
       break;

@@ -230,19 +230,27 @@ void saltynx_set_resolution(uint32_t width, uint32_t height) {
             std::memory_order_relaxed);
 }
 
-void saltynx_frame(uint8_t api) {
+void saltynx_frame_count(uint8_t api, uint32_t count) {
+    if (count == 0)
+        count = 1;
     const auto now = armGetSystemTick();
     const auto previous = previous_tick.exchange(now, std::memory_order_relaxed);
-    const auto index = frame_count.fetch_add(1, std::memory_order_acq_rel);
+    const auto base_index = frame_count.fetch_add(count, std::memory_order_acq_rel);
     if (previous && now > previous) {
         const auto delta = now - previous;
         if (delta >= armGetSystemTickFreq()) {
             for (auto& ticks : frame_ticks)
                 ticks.store(0, std::memory_order_relaxed);
         } else {
-            frame_ticks[index % frame_ticks.size()].store(uint32_t(std::min(delta, uint64_t(UINT32_MAX))),
-                std::memory_order_relaxed);
+            const uint32_t per_frame = uint32_t(std::min(delta / count, uint64_t(UINT32_MAX)));
+            const uint32_t samples = std::min<uint32_t>(count, uint32_t(frame_ticks.size()));
+            for (uint32_t i = 0; i < samples; ++i)
+                frame_ticks[(base_index + i) % frame_ticks.size()].store(per_frame, std::memory_order_relaxed);
         }
     }
     graphics_api.store(api, std::memory_order_relaxed);
+}
+
+void saltynx_frame(uint8_t api) {
+    saltynx_frame_count(api, 1);
 }

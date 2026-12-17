@@ -61,10 +61,10 @@ SOURCES	+=	source/lsfg \
 			third_party/lsfg-vk/lsfg-vk-backend/src/helpers \
 			third_party/lsfg-vk/lsfg-vk-backend/src/shaderchains
 INCLUDES	+=	source/lsfg \
-			$(VULKAN_INCLUDE) \
 			third_party/lsfg-vk/lsfg-vk-common/include \
 			third_party/lsfg-vk/lsfg-vk-backend/include \
-			third_party/lsfg-vk/lsfg-vk-backend/src
+			third_party/lsfg-vk/lsfg-vk-backend/src \
+			$(VULKAN_INCLUDE)
 
 CFLAGS	:=	-Wall -Wextra $(OPTIMIZATION) -DNDEBUG -ffunction-sections -fdata-sections \
 			-fno-ident -ffile-prefix-map=$(CURDIR)=. \

@@ -91,8 +91,14 @@ static void seed_defaults(void) {
   seed("Wrapper/Background", "");
   seed("Wrapper/BackgroundFit", "contain");
   seed("Wrapper/LSFGEnabled", "false");
+  seed("Wrapper/LSFGMode", "adaptive");
+  seed("Wrapper/LSFGMultiplier", "2");
+  seed("Wrapper/LSFGTargetFps", "0");
   seed("Wrapper/LSFGFlowScale", "0.25");
   seed("Wrapper/LSFGPerformance", "true");
+  seed("Wrapper/MakoScaler", "false");
+  seed("Wrapper/MakoScalerSharpness", "50");
+  seed("Wrapper/MakoSMAA", "false");
   seed("Wrapper/Volume", "100");
   seed("Wrapper/MicrophoneSource", "noise");
   seed("Wrapper/Vibration", "true");
@@ -242,7 +248,8 @@ void prefs_init(const char *path) {
   prefs_remove("Wrapper/LSFGDllPath");
   const float lsfg_flow = prefs_get_float("Wrapper/LSFGFlowScale", 0.25f);
   if (prefs_contains("Wrapper/LSFGFlowScale"))
-    put_entry("Wrapper/LSFGFlowScale", lsfg_flow > 0.375f ? "0.5" : "0.25");
+    put_entry("Wrapper/LSFGFlowScale",
+              lsfg_flow >= 0.75f ? "1" : (lsfg_flow > 0.375f ? "0.5" : "0.25"));
   migrate_stylus_mode();
   if (!prefs_contains("Wrapper/LowLatency")) {
     const bool vulkan = !strcmp(prefs_get_string("Wrapper/Renderer", "deko3d"), "vk");

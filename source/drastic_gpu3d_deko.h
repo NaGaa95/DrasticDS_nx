@@ -6,7 +6,7 @@
 #include "drastic_gpu3d.h"
 
 /* The frames that can be on their way to the GPU at the same time. */
-#define GPU3D_DEKO_SLOTS 2u
+#define GPU3D_DEKO_SLOTS 4u
 
 bool drastic_gpu3d_deko_init(DkDevice device);
 /* While the queue is idle. */
