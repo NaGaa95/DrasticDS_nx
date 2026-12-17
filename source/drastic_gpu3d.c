@@ -1,6 +1,7 @@
 /* Reads the 3D scene and the 2D layers out of DraStic for the GPU. */
 #include "drastic_gpu3d.h"
 
+#include <sched.h>
 #include <string.h>
 
 #include "core_patch.h"
@@ -21,6 +22,7 @@ enum {
   GPU_TEXTURE = 0x2180,         /* 4 pointers to slots of 128 KiB */
   GPU_TEXTURE_PALETTE = 0x21a0, /* 6 pointers to slots of 16 KiB */
   GPU_PUBLISH = 0x1056c0,       /* what the publishing function gets */
+  GPU_3D_PENDING = 0x34ec78,    /* threaded 3D job queued, not yet started */
   GPU_3D = 0x356cb0,
 
   ENGINE_VRAM_WINDOW = 0x08, /* all of it as the engines see it */
@@ -138,6 +140,17 @@ typedef struct {
 
 typedef struct { float x, y, z, w; } Corner;
 
+/* 3D rendering registers latched when the core begins rasterizing (line 214),
+ * before a game can overwrite them for the following frame during VBlank. */
+typedef struct {
+  uint32_t disp3dcnt, clear_color, fog_color;
+  uint16_t clear_depth, fog_offset;
+  uint8_t alpha_reference;
+  uint16_t edge_color[8];
+  uint16_t toon_table[32];
+  uint8_t fog_table[32];
+} SceneRegs;
+
 static struct {
   uint8_t *display;
   void (*frame_open)(uint8_t *gpu);
@@ -175,6 +188,9 @@ static uint32_t g_serial;
 static unsigned g_captured_lines;
 static const uint32_t *g_flat_line;
 static uint32_t g_flat[4][GPU3D_WIDTH];
+static SceneRegs g_regs;
+static bool g_has_regs;
+static const uint8_t *g_write_bank;
 
 static uint16_t read16(const void *at) { uint16_t v; memcpy(&v, at, 2); return v; }
 static uint32_t read32(const void *at) { uint32_t v; memcpy(&v, at, 4); return v; }
@@ -393,28 +409,77 @@ static uint8_t depth_equal(const SceneBuilder *scene, const CorePolygon *polygon
 }
 static bool wireframe(const CorePolygon *polygon) { return polygon_alpha(polygon) == 0; }
 
+/* Sorts valid polygons by lowest line, then highest, then submission order,
+ * matching the DS and DraStic's two-pass bucket sort. */
+static uint32_t sort_by_y(const SceneBuilder *scene, const CorePolygon *polygons, uint32_t count,
+                          uint16_t order[BANK_POLYGONS]) {
+  static uint8_t top[BANK_POLYGONS], bottom[BANK_POLYGONS];
+  static uint16_t temp[BANK_POLYGONS];
+  uint16_t bucket[GPU3D_LINES + 1], start[GPU3D_LINES + 1];
+  memset(bucket, 0, sizeof(bucket));
+  uint32_t used = 0;
+  for (uint32_t i = 0; i < count; i++) {
+    if (!polygon_valid(&polygons[i])) continue;
+    unsigned lo = GPU3D_LINES, hi = 0;
+    const unsigned n = polygon_corners(&polygons[i]);
+    for (unsigned j = 0; j < n; j++) {
+      unsigned y = scene->vertices[polygons[i].first_vertex + j].y;
+      if (y > GPU3D_LINES) y = GPU3D_LINES;
+      if (y < lo) lo = y;
+      if (y > hi) hi = y;
+    }
+    top[i] = (uint8_t)lo;
+    bottom[i] = (uint8_t)hi;
+    bucket[lo]++;
+    used++;
+  }
+  if (!used) return 0;
+  for (unsigned y = 0, sum = 0; y <= GPU3D_LINES; y++) { start[y] = (uint16_t)sum; sum += bucket[y]; }
+  memset(bucket, 0, sizeof(bucket));
+  for (uint32_t i = 0; i < count; i++) {
+    if (!polygon_valid(&polygons[i])) continue;
+    temp[start[top[i]]++] = (uint16_t)i;
+    bucket[bottom[i]]++;
+  }
+  for (unsigned y = 0, sum = 0; y <= GPU3D_LINES; y++) { start[y] = (uint16_t)sum; sum += bucket[y]; }
+  for (uint32_t k = 0; k < used; k++) {
+    const uint16_t i = temp[k];
+    order[start[bottom[i]]++] = i;
+  }
+  return used;
+}
+
+static uint16_t g_polygon_order[BANK_POLYGONS];
+
 /* The order of polygons that don't blend only matters between those that are
- * drawn at the same depth, so they are grouped by what they need. */
+ * drawn at the same depth, so they are grouped by what they need after the
+ * DS's Y-sort. */
 static void add_opaque(SceneBuilder *scene, const CorePolygon *polygons, uint32_t count) {
   Gpu3dFrame *frame = scene->frame;
   const bool shadows = scene->shadows; /* only they look at the ID */
+  const uint32_t used = sort_by_y(scene, polygons, count, g_polygon_order);
+  if (!used) return;
   for (unsigned group = 0; group < 6; group++) {
     const bool lines = group & 1u;
     const unsigned equal = group / 2;
     uint64_t ids = 0;
-    for (uint32_t i = 0; i < count; i++)
-      if (polygon_valid(&polygons[i]) && depth_equal(scene, &polygons[i]) == equal && wireframe(&polygons[i]) == lines)
-        ids |= UINT64_C(1) << (shadows ? polygon_id(&polygons[i]) : 0);
+    for (uint32_t k = 0; k < used; k++) {
+      const CorePolygon *polygon = &polygons[g_polygon_order[k]];
+      if (depth_equal(scene, polygon) == equal && wireframe(polygon) == lines)
+        ids |= UINT64_C(1) << (shadows ? polygon_id(polygon) : 0);
+    }
     while (ids) {
       const unsigned id = (unsigned)__builtin_ctzll(ids);
       ids &= ids - 1;
       Gpu3dDraw draw = {.first = frame->index_count, .kind = GPU3D_DRAW_OPAQUE,
                         .stencil = (uint8_t)(shadows ? id : 0x80), .stencil_write = shadows ? 0x7f : 0xff,
                         .depth_write = 1, .depth_equal = (uint8_t)equal, .lines = lines};
-      for (uint32_t i = 0; i < count; i++)
-        if (polygon_valid(&polygons[i]) && depth_equal(scene, &polygons[i]) == equal && wireframe(&polygons[i]) == lines &&
-            (!shadows || polygon_id(&polygons[i]) == id))
-          add_polygon(scene, &polygons[i], lines);
+      for (uint32_t k = 0; k < used; k++) {
+        const CorePolygon *polygon = &polygons[g_polygon_order[k]];
+        if (depth_equal(scene, polygon) == equal && wireframe(polygon) == lines &&
+            (!shadows || polygon_id(polygon) == id))
+          add_polygon(scene, polygon, lines);
+      }
       draw.count = frame->index_count - draw.first;
       add_draw(frame, draw);
     }
@@ -433,31 +498,13 @@ static bool same_state(const CorePolygon *a, const CorePolygon *b) {
 
 static void add_translucent(SceneBuilder *scene, const CorePolygon *polygons, uint32_t count, bool manual) {
   Gpu3dFrame *frame = scene->frame;
-  static uint16_t order[BANK_POLYGONS];
+  uint16_t *order = g_polygon_order;
   uint32_t used = 0;
   if (manual) {
     for (uint32_t i = 0; i < count; i++)
       if (polygon_valid(&polygons[i])) order[used++] = (uint16_t)i;
   } else {
-    /* By their lowest line, then in the order they were sent. */
-    static uint16_t next[BANK_POLYGONS];
-    uint16_t head[GPU3D_LINES + 1], tail[GPU3D_LINES + 1];
-    memset(head, 0xff, sizeof(head));
-    for (uint32_t i = 0; i < count; i++) {
-      if (!polygon_valid(&polygons[i])) continue;
-      unsigned bottom = 0;
-      for (unsigned n = 0; n < polygon_corners(&polygons[i]); n++) {
-        const unsigned y = scene->vertices[polygons[i].first_vertex + n].y;
-        if (y > bottom) bottom = y;
-      }
-      if (bottom > GPU3D_LINES) bottom = GPU3D_LINES;
-      next[i] = 0xffff;
-      if (head[bottom] == 0xffff) head[bottom] = (uint16_t)i;
-      else next[tail[bottom]] = (uint16_t)i;
-      tail[bottom] = (uint16_t)i;
-    }
-    for (unsigned y = 0; y <= GPU3D_LINES; y++)
-      for (unsigned i = head[y]; i != 0xffff; i = next[i]) order[used++] = (uint16_t)i;
+    used = sort_by_y(scene, polygons, count, order);
   }
 
   bool mask_open = false;
@@ -517,16 +564,29 @@ static void add_translucent(SceneBuilder *scene, const CorePolygon *polygons, ui
   }
 }
 
-static void set_constants(Gpu3dFrame *frame, const uint8_t *g3, const SceneBuilder *scene) {
+static void read_scene_regs(const uint8_t *g3, SceneRegs *regs) {
+  regs->disp3dcnt = read32(g3 + G3_DISP3DCNT);
+  regs->clear_color = read32(g3 + G3_CLEAR_COLOR);
+  regs->fog_color = read32(g3 + G3_FOG_COLOR);
+  regs->clear_depth = read16(g3 + G3_CLEAR_DEPTH);
+  regs->fog_offset = read16(g3 + G3_FOG_OFFSET);
+  regs->alpha_reference = g3[G3_ALPHA_REFERENCE];
+  memcpy(regs->edge_color, g3 + G3_EDGE_COLOR, sizeof(regs->edge_color));
+  memcpy(regs->toon_table, g3 + G3_TOON_TABLE, sizeof(regs->toon_table));
+  memcpy(regs->fog_table, g3 + G3_FOG_TABLE, sizeof(regs->fog_table));
+}
+
+static void set_constants(Gpu3dFrame *frame, const uint8_t *g3, const SceneRegs *regs, const SceneBuilder *scene) {
   Gpu3dConstants *constants = frame->constants;
   const uint8_t *config = g3 - GPU_3D - MACHINE_GPU + MACHINE_CONFIG;
-  const uint32_t control = read32(g3 + G3_DISP3DCNT) & ~(read32(config + CONFIG_NO_EDGE_MARKING) ? 0x20u : 0);
-  const uint32_t clear = read32(g3 + G3_CLEAR_COLOR);
-  const uint32_t fog_color = read32(g3 + G3_FOG_COLOR);
-  const uint32_t clear_depth = read16(g3 + G3_CLEAR_DEPTH) & 0x7fffu;
+  const uint32_t control = regs->disp3dcnt & ~(read32(config + CONFIG_NO_EDGE_MARKING) ? 0x20u : 0);
+  const uint32_t clear = regs->clear_color;
+  const uint32_t fog_color = regs->fog_color;
+  const uint32_t clear_depth = regs->clear_depth & 0x7fffu;
+  const uint32_t fog_step = 0x400u >> (control >> 8 & 15u);
   constants->depth[0] = scene->nearest;
-  constants->depth[1] = (float)(read16(g3 + G3_FOG_OFFSET) & 0x7fffu);
-  constants->depth[2] = (float)(0x400u >> (control >> 8 & 15u));
+  constants->depth[1] = (float)(regs->fog_offset & 0x7fffu);
+  constants->depth[2] = (float)(fog_step ? fog_step : 1u);
   constants->depth[3] = 1.f;
   const float depth = clear_depth == 0x7fff ? 0xffffff : (float)(clear_depth << 9);
   frame->clear_depth = scene->nearest > 0 ? scene->nearest / (depth > 1 ? depth : 1) : 1.f - depth / 0x1000000;
@@ -537,16 +597,16 @@ static void set_constants(Gpu3dFrame *frame, const uint8_t *g3, const SceneBuild
   frame->clear_fog = clear >> 15 & 1u;
   frame->clear_stencil = frame->clear_id | (scene->shadows || scene->empty ? 0 : 0x80);
   constants->flags[0] = control;
-  constants->flags[1] = control & 4u ? g3[G3_ALPHA_REFERENCE] : 0;
+  constants->flags[1] = control & 4u ? regs->alpha_reference : 0;
   /* (which the core keeps as 6 bits a byte) */
   for (unsigned i = 0; i < 4; i++) constants->fog_color[i] = fog_color >> (i * 8) & (i < 3 ? 63u : 31u);
   for (unsigned i = 0; i < 32; i++) {
-    const uint32_t color = read16(g3 + G3_TOON_TABLE + i * 2);
+    const uint32_t color = regs->toon_table[i];
     for (unsigned c = 0; c < 3; c++) constants->toon[i][c] = expand(color >> (c * 5));
-    constants->fog[i / 4][i & 3] = g3[G3_FOG_TABLE + i] & 0x7fu;
+    constants->fog[i / 4][i & 3] = regs->fog_table[i] & 0x7fu;
   }
   for (unsigned i = 0; i < 8; i++) {
-    const uint32_t color = read16(g3 + G3_EDGE_COLOR + i * 2);
+    const uint32_t color = regs->edge_color[i];
     for (unsigned c = 0; c < 3; c++) constants->edge[i][c] = expand(color >> (c * 5));
   }
 }
@@ -584,12 +644,18 @@ static void build_scene(Gpu3dFrame *frame, const uint8_t *gpu) {
       if (scene.corners[i].w >= 1 && scene.corners[i].w < scene.nearest) scene.nearest = scene.corners[i].w;
   }
 
-  scene.empty = !(read32(g3 + G3_CLEAR_COLOR) >> 16 & 31u);
+  SceneRegs live;
+  const SceneRegs *regs = &g_regs;
+  if (!g_has_regs) {
+    read_scene_regs(g3, &live);
+    regs = &live;
+  }
+  scene.empty = !(regs->clear_color >> 16 & 31u);
   for (uint32_t i = 0; i < translucent_count && !scene.shadows; i++)
     scene.shadows = polygon_mode(&translucent[i]) == 3;
   add_opaque(&scene, opaque, opaque_count);
   add_translucent(&scene, translucent, translucent_count, parameters & 1u);
-  set_constants(frame, g3, &scene);
+  set_constants(frame, g3, regs, &scene);
   copy_slots(frame->textures, gpu + GPU_TEXTURE, frame->texture_slots, 0x20000);
   copy_slots(frame->palettes, gpu + GPU_TEXTURE_PALETTE, frame->palette_slots, 0x4000);
   frame->scene = true;
@@ -613,8 +679,9 @@ static void frame_open(uint8_t *gpu) {
   g_captured_lines = 0;
   frame->bytes_per_pixel = (uint8_t)(read32(g_core.display + DISPLAY_COLOR_BITS) / 8);
   g_frame_complete = true;
-  if (!enabled) { g_frame = NULL; return; }
+  if (!enabled) { g_frame = NULL; g_write_bank = NULL; return; }
   const uint8_t *bank = read_pointer(g_core.display + write_bank() * 8);
+  g_write_bank = bank;
   for (unsigned i = 0; i < 2; i++) {
     const uint8_t *output = read_pointer(gpu + GPU_ENGINE + i * GPU_ENGINE_BYTES + ENGINE_FRAMEBUFFER);
     frame->screen[i] = output && output >= bank + SCREEN_BYTES;
@@ -624,12 +691,18 @@ static void frame_open(uint8_t *gpu) {
   const bool threaded = read32(config + CONFIG_THREADED_3D);
   bool drawn = threaded ? g_drawn >> 1 & 1u : g_drawn & 1u;
   /* A picture behind the 3D, with its own depth, is left to the core. */
-  const bool rear_picture = read32(gpu + GPU_3D + G3_DISP3DCNT) & 0x4000u;
+  const uint32_t disp3dcnt = g_has_regs ? g_regs.disp3dcnt : read32(gpu + GPU_3D + G3_DISP3DCNT);
+  const bool rear_picture = disp3dcnt & 0x4000u;
   if (rear_picture || read32(read_pointer(gpu) + BUS_DISPCAPCNT) >> 31) {
     g_wanted_frames = KEEP_FRAMES;
     if (!drawn) {
       /* The game has just started to need it. */
-      if (threaded) g_core.publish_3d(gpu + GPU_PUBLISH); /* (waits for the thread) */
+      if (threaded) {
+        /* publish_3d only waits on busy; wait for a newly queued job to start first. */
+        for (unsigned i = 0; i < 1000000u && __atomic_load_n(gpu + GPU_3D_PENDING, __ATOMIC_ACQUIRE); i++)
+          sched_yield();
+        g_core.publish_3d(gpu + GPU_PUBLISH); /* (waits for the thread) */
+      }
       g_core.draw_3d(gpu, 0);
       if (threaded) g_core.publish_3d(gpu + GPU_PUBLISH);
       g_drawn = 3;
@@ -644,18 +717,25 @@ static void frame_open(uint8_t *gpu) {
 
 /* At the start of the vertical blank's last lines, the core draws the 3D of
  * the next frame. */
-static bool draws_3d(uint32_t skip) {
-  const bool wanted = __atomic_load_n(&g_scale, __ATOMIC_RELAXED) <= 1 || g_wanted_frames;
+static bool draws_3d(const uint8_t *gpu, uint32_t skip) {
+  const unsigned scale = __atomic_load_n(&g_scale, __ATOMIC_RELAXED);
+  if (scale > 1) {
+    read_scene_regs(gpu + GPU_3D, &g_regs);
+    g_has_regs = true;
+  } else {
+    g_has_regs = false;
+  }
+  const bool wanted = scale <= 1 || g_wanted_frames;
   g_drawn = g_drawn << 1 | (wanted && !skip);
   return wanted;
 }
 
 static void draw_3d(uint8_t *gpu, uint32_t skip) {
-  if (draws_3d(skip)) g_core.draw_3d(gpu, skip);
+  if (draws_3d(gpu, skip)) g_core.draw_3d(gpu, skip);
 }
 
 static int draw_3d_threaded(uint8_t *gpu, uint32_t skip) {
-  return draws_3d(skip) ? g_core.draw_3d_threaded(gpu, skip) : 0;
+  return draws_3d(gpu, skip) ? g_core.draw_3d_threaded(gpu, skip) : 0;
 }
 
 bool drastic_gpu3d_picture_complete(void) {
@@ -856,6 +936,15 @@ static void render_line(uint8_t *engine, uint8_t *output, uint32_t line, uint8_t
   }
   const uint8_t *gpu = read_pointer(engine);
   const unsigned index = engine[ENGINE_INDEX] & 1u;
+  const uint8_t *framebuffer = read_pointer(engine + ENGINE_FRAMEBUFFER);
+  if (g_write_bank && framebuffer && (unsigned)(framebuffer >= g_write_bank + SCREEN_BYTES) != frame->screen[index]) {
+    /* A mid-frame display swap rerouted this engine to the other screen; leave
+     * the line to the core so MASTER_BRIGHT stays intact on that screen and the
+     * original screen keeps its own engine's pixels. */
+    if (!index && (read32(engine + ENGINE_DISPCNT) & 0x30188u) == 0x10108u) g_wanted_frames = KEEP_FRAMES;
+    g_core.render_line(engine, output, line, capture);
+    return;
+  }
   const uint32_t control = read32(engine + ENGINE_DISPCNT);
   const unsigned display = control >> 16 & 3u;
   const bool has_3d = !index && (control & 0x188u) == 0x108u;
@@ -930,6 +1019,8 @@ static void render_line(uint8_t *engine, uint8_t *output, uint32_t line, uint8_t
 void drastic_gpu3d_flip(unsigned completed) {
   Gpu3dFrame *frame = g_frame;
   g_frame = NULL;
+  g_has_regs = false;
+  g_write_bank = NULL;
   const bool asked = __atomic_load_n(&g_wanted_frames, __ATOMIC_RELAXED) != 0;
   __atomic_store_n(&g_waited, g_frame_complete || !asked ? 0 : g_waited + 1, __ATOMIC_RELAXED);
   __atomic_store_n(&g_picture_complete, g_frame_complete && g_last_complete, __ATOMIC_RELEASE);
