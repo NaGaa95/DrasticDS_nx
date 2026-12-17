@@ -650,7 +650,7 @@ static const Opt S_graphics[] = {
 };
 static const Opt S_enhance[] = {
   O_CHOICE("GPU 3D resolution",  "Wrapper/Gpu3DScale", C_gpu3d, "0"),
-  O_CHOICE("Threaded 3D",        "Drastic/Threaded3D", C_bool, "true"),
+  O_CHOICE("Threaded 3D",        "Drastic/Threaded3D", C_bool, "false"),
   O_CHOICE("Disable edge marking","Drastic/DisableEdgeMarking", C_bool, "false"),
   O_CHOICE("16-bit color",       "Drastic/Use16BitColor", C_bool, "false"),
   O_CHOICE("Frame blending",     "Drastic/Blend", C_bool, "false"),

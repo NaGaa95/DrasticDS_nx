@@ -80,7 +80,7 @@ uint64_t drastic_config_build_core_config(void) {
 
   value |= flag_if(prefs_get_bool("Drastic/SoundEnabled", true), 31);
   value |= flag_if(prefs_get_bool("Drastic/ShowFPS", false), 30);
-  value |= flag_if(prefs_get_bool("Drastic/Threaded3D", true), 28);
+  value |= flag_if(prefs_get_bool("Drastic/Threaded3D", false), 28);
   value |= flag_if(prefs_get_bool("Drastic/CheatsEnabled", true), 27);
   value |= flag_if(prefs_get_bool("Drastic/MicEnabled", true), 26);
   value |= flag_if(prefs_get_bool("Drastic/BackupInSavestates", true), 25);

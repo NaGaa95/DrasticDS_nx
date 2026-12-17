@@ -1144,7 +1144,7 @@ static void render_emulation(DrasticIngameMenu *menu) {
     [EMULATION_FAST_FORWARD] = {.label = "Fast-forward speed", .type = ROW_ADJUST,
                                  .value = ff_speeds[speed]},
     [EMULATION_THREADED_3D] = {.label = "Threaded 3D", .type = ROW_TOGGLE,
-                               .on = prefs_get_bool("Drastic/Threaded3D", true)},
+                               .on = prefs_get_bool("Drastic/Threaded3D", false)},
     [EMULATION_GPU_3D] = {.label = "GPU 3D resolution", .type = ROW_ADJUST,
                           .value = gpu3d},
     [EMULATION_CHEATS] = {.label = "Enable cheats", .type = ROW_TOGGLE,
@@ -2019,7 +2019,7 @@ static void update_emulation(DrasticIngameMenu *menu, u64 pressed) {
       break;
     }
     case EMULATION_THREADED_3D: save_bool("Drastic/Threaded3D",
-                      !prefs_get_bool("Drastic/Threaded3D", true)); break;
+                      !prefs_get_bool("Drastic/Threaded3D", false)); break;
     case EMULATION_GPU_3D: {
       /* 0 is off, and there is no 1. */
       int scale = menu->config->gpu3d_scale + direction;

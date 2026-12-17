@@ -151,7 +151,7 @@ static void seed_defaults(void) {
   seed("Drastic/Slot2Type", "1");
   seed("Drastic/SoundEnabled", "true");
   seed("Drastic/ShowFPS", "false");
-  seed("Drastic/Threaded3D", "true");
+  seed("Drastic/Threaded3D", "false");
   seed("Drastic/CheatsEnabled", "true");
   seed("Drastic/MicEnabled", "true");
   seed("Drastic/BackupInSavestates", "true");
