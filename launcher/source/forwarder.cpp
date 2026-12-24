@@ -1168,8 +1168,7 @@ std::vector<LegacyForwarderConfig> findLegacyForwarders(
     for(const std::string &key:legacyKeys){
         if(key.empty()||key.size()>255||!std::all_of(key.begin(),key.end(),[](unsigned char c){return std::isalnum(c)||c=='-'||c=='_';}))continue;
         const std::string args=launcherArgument+" -g \""+key+"\"";
-        // Releases through 1.0.8 used the complete launcher command as the
-        // title seed. Early persistent-ID test builds used the key namespace.
+        // Until 1.0.8, the title came from the whole command line.
         expected[args].insert(makeForwarderTitleId(nroPath+args));
         expected[args].insert(makeForwarderTitleId("drastic-forwarder:"+key));
     }
@@ -1335,9 +1334,7 @@ Result install_forwarder(const std::string &gameKey, const std::string &name,
 
     ns_invalidate_control_cache(tid);
     config.finish();
-    // The old metadata is no longer reachable after the replacement commits.
-    // Ask NCM which replaced content really became orphaned before deleting it;
-    // this preserves shared/already-present content and never touches rollback data.
+    // (only what nothing else uses any more)
     if(!metaBackup.contentIds.empty()){
         std::vector<NcmContentId> candidates;
         for(const auto &oldId:metaBackup.contentIds)

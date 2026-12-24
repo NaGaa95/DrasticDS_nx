@@ -79,9 +79,7 @@ static const char *CORE_SO_PATH = "/switch/drastic/cores/libdrastic_arm64.so";
 struct KV { std::string k, v; };
 struct Store {
   std::vector<KV> kv;
-  // Launcher/library files contain thousands of stable-identity keys.  Keep
-  // the ordered vector for deterministic serialization, but index lookups so
-  // loading and updating the library remains linear instead of quadratic.
+  // (the library has thousands of keys)
   mutable std::unordered_map<std::string,size_t> index;
   mutable size_t indexedSize=SIZE_MAX;
 };
@@ -241,9 +239,7 @@ static bool migrateLauncherSettings(Store &store) {
   changed = migrateLowLatency(store,"deko3d",true) || changed;
   changed = migrateHires3D(store) || changed;
 
-  /* The original launcher option was a boolean whose enabled state rendered
-     the UI at 90 degrees. Preserve that exact orientation while replacing it
-     with the complete four-way rotation setting. */
+  // (it was a switch for 90 degrees)
   if (!storeHas(store, "Wrapper/LauncherRotation")) {
     const bool portrait = storeHas(store, "Wrapper/LauncherPortrait") &&
         !strcmp(storeGet(store, "Wrapper/LauncherPortrait", "false"), "true");
@@ -261,9 +257,7 @@ static bool migrateLauncherSettings(Store &store) {
     changed = true;
   }
 
-  /* Startup boost is now an unconditional host policy, and cheat enablement
-     is controlled per title from the in-game overlay. Do not keep obsolete
-     global settings that would silently override those policies. */
+  // The boost while starting is always on, and cheats are chosen in the game.
   if (storeHas(store, "Wrapper/CpuBoost")) {
     storeRemove(store, "Wrapper/CpuBoost");
     changed = true;
@@ -276,15 +270,13 @@ static bool migrateLauncherSettings(Store &store) {
   const int version = atoi(storeGet(
       store, "Wrapper/LauncherSettingsVersion", "0"));
   if (version < 1) {
-    /* English was the old implicit default. Move that default to Auto while
-       preserving every other explicitly selected firmware language. */
+    // (English was the default)
     if (!strcmp(storeGet(store, "Drastic/FirmwareLanguage", "1"), "1"))
       storeSet(store, "Drastic/FirmwareLanguage", "-1");
     changed = true;
   }
   if (version < 2) {
-    /* Vertical was written into every old profile as the implicit default,
-       so migrate that value once while preserving every other layout. */
+    // (Vertical was the default)
     if (!storeHas(store, "Wrapper/Layout") ||
         !strcmp(storeGet(store, "Wrapper/Layout", "vertical"), "vertical"))
       storeSet(store, "Wrapper/Layout", "horizontal");
@@ -292,9 +284,7 @@ static bool migrateLauncherSettings(Store &store) {
     changed = true;
   }
   if (version < 3) {
-    /* Versions through 1.0.4 exposed native value 0 as "Unlimited", but
-       DraStic's real table is 0=50% through 5=Unlimited. Preserve the user's
-       old selection before exposing the complete native speed list. */
+    // Until 1.0.4, 0 was shown as "Unlimited": it is 50%, and 5 is unlimited.
     if (!strcmp(storeGet(store, "Drastic/FastForwardSpeed", "2"), "0"))
       storeSet(store, "Drastic/FastForwardSpeed", "5");
     storeSet(store, "Wrapper/LauncherSettingsVersion", "3");
@@ -595,8 +585,7 @@ static const Choice C_ffSpeed[]  = { {"50%","0"}, {"150%","1"},
                                      {"200%","2"}, {"300%","3"},
                                      {"400%","4"}, {"Unlimited","5"} };
 static const Choice C_autofire[] = { {"Slow","0"}, {"Normal","2"}, {"Fast","4"}, {"Very fast","7"} };
-/* Native DraStic Slot-2 enum. Keep these values aligned with build 109:
- * 0=None, 1=GBA, 2=SRAM, 3=rumble, 4/5=motion accessories. */
+// DraStic's values (4 and 5: motion accessories)
 static const Choice C_slot2[]    = { {"None","0"}, {"GBA Cart","1"},
                                      {"SRAM Cart","2"}, {"Rumble Pack","3"},
                                      {"Motion Pack (Official)","4"},
@@ -604,8 +593,7 @@ static const Choice C_slot2[]    = { {"None","0"}, {"GBA Cart","1"},
 static const Choice C_autosave[] = { {"Off","0"}, {"1 minute","60"}, {"5 minutes","300"}, {"10 minutes","600"}, {"30 minutes","1800"} };
 static const Choice C_firmwareLanguage[] = { {g_autoFirmwareLanguage,"-1"}, {"Japanese","0"}, {"English","1"}, {"French","2"}, {"German","3"},
                                              {"Italian","4"}, {"Spanish","5"}, {"Korean","6"} };
-/* Nintendo DS IPL user-color order and RGB15 palette. The stored values stay
-   identical to DraStic's native 0..15 firmware field. */
+// The firmware's order
 static const Choice C_firmwareColor[] = {
   {"Gray","0"}, {"Brown","1"}, {"Red","2"}, {"Pink","3"},
   {"Orange","4"}, {"Yellow","5"}, {"Lime green","6"}, {"Green","7"},
@@ -789,9 +777,6 @@ struct SettingHelpEntry {
   const char *text;
 };
 
-/* DraStic-owned descriptions are condensed from the manual bundled with the
- * Android application. Wrapper-only settings are documented here alongside
- * them so every launcher option has one contextual source of truth. */
 static const SettingHelpEntry SETTING_HELP[] = {
   {"Wrapper/Renderer", "Display backend",
    "Deko3D displays core framebuffers directly. Deko3D and Vulkan support LSFG. OpenGL uses NVC0; Zink runs OpenGL on NVK. Restart the game to change backend."},
@@ -1032,9 +1017,7 @@ static SDL_Renderer *g_ren = nullptr;
 static SDL_Texture  *g_logo = nullptr;
 static int SW = 1280, SH = 720;
 static int g_outputW = 1280, g_outputH = 720;
-// Layout is always expressed in a fixed 1280x720 logical space; SDL scales it
-// up to the real output.  g_fontScale is the scale the currently loaded fonts
-// were opened at, which can lag g_uiScale until reloadUiFonts() runs again.
+// The layout is 1280x720. SDL scales it to the output's size.
 static float g_uiScale = 1.0f;
 static bool g_presentVsync = false;
 static int g_launcherRotation = 0;
@@ -1102,9 +1085,7 @@ static void presentUi() {
   SDL_RenderSetScale(g_ren,1.0f,1.0f);
   SDL_SetRenderDrawColor(g_ren,0,0,0,255);
   SDL_RenderClear(g_ren);
-  /* Odd quarter-turns use a portrait render target. RenderCopyEx rotates its
-     destination around the centre, so its pre-rotation rectangle swaps the
-     physical dimensions and is centred beyond the output bounds. */
+  // (turned around its centre)
   SDL_Rect destination = (g_launcherRotation&1)
       ? SDL_Rect{(g_outputW-g_outputH)/2,(g_outputH-g_outputW)/2,
                  g_outputH,g_outputW}
@@ -1168,8 +1149,6 @@ static const char *tr(const char *text){ return LauncherLocalization::Translate(
 static void downloadAllCovers();
 static void runUpdateScreen();
 static std::string installedReleaseTag();
-static void pollUpdateNotification();
-static void drawUpdateNotification();
 static void toast(const char *msg);
 static void toastStatic(const char *msg);
 static void modalMessage(const char *title, const std::vector<std::string> &lines);
@@ -1212,7 +1191,6 @@ struct SettingsPage {
 static int dropdown(const SDL_FRect &row,const char *const *labels,int count,int current,
                     bool localizeChoices=false,const SDL_Color *swatches=nullptr);
 static void beginScreenFx();
-static void drawFadeIn();
 static void runBusyTask(const std::string &title,const std::string &detail,
                         const std::function<void()> &task,std::atomic_bool *cancel=nullptr,
                         const std::function<std::string()> &progress={});
@@ -1286,8 +1264,7 @@ static void drawFooterHints(const std::vector<FootItem> &items){
   }
 }
 
-// Tapping a footer hint synthesises the controller button it stands for, so
-// every hint on every screen is a touch target without per-screen code.
+// Tapping a footer hint presses its button.
 static bool pressFooterButton(int x,int y){
   for(const auto &[box,button]:g_footHits){
     if(!ui::Contains(box,(float)x,(float)y)) continue;
@@ -1408,10 +1385,7 @@ static bool g_exitRequested=false;
 static int g_navHeld=0;
 static Uint32 g_navSince=0,g_navLast=0;
 static Uint32 g_lastUiActivity=0;
-// Events taken off SDL's queue by the frame wait are held here instead of
-// being pushed back: re-queuing appends them behind whatever SDL has since
-// added, so a press could be reordered or delayed past the frame that was
-// waiting for it.  pollUiEvent() drains this first, in arrival order.
+// Events that ended a wait, for pollUiEvent(). Pushed back, they would come after newer ones.
 static std::deque<SDL_Event> g_waitedEvents;
 
 static void openController(int index) {
@@ -1460,16 +1434,12 @@ static bool beginUiFrame() {
   if(g_pad&&!SDL_GameControllerGetAttached(g_pad)) closeController();
   // Cheap query; catches a dock/undock even when SDL emits no window event.
   handleOutputSizeChange();
-  // Texture creation belongs to the SDL thread.  Image decoding/scaling is
-  // performed by the cover worker and only completed pixel buffers arrive
-  // here, capped to a small upload budget per frame.
   pumpCoverDecodeResults();
   ui::BeginFrame();
   return true;
 }
 
-// Block when the UI is idle, but keep a 60 Hz cadence for active transitions.
-// Worker wake events make scans, USB hotplug and downloads immediately visible.
+// Until the next frame: at once while something moves, else until an event or the deadline.
 static void waitForNextUiFrame(bool animated=true, Uint32 requestedDeadline=0) {
   if(g_exitRequested){
     svcSleepThread(10'000'000);   // (what still runs only waits for its worker)
@@ -1482,8 +1452,7 @@ static void waitForNextUiFrame(bool animated=true, Uint32 requestedDeadline=0) {
     const bool recentInput=now-g_lastUiActivity<240;
     const bool animate=transitionActive||recentInput||g_navHeld||g_touch.active||
                        (g_uiAnimations&&!SDL_TICKS_PASSED(now,g_interactionAnimationUntil));
-    // A vsynced present already blocked for the frame; sleeping on top of it
-    // would halve the marquee/transition cadence.
+    // (the present has waited for the frame)
     if(animate&&g_presentVsync) return;
     Uint32 deadline=requestedDeadline;
     auto includeDeadline=[&](Uint32 candidate){
@@ -1508,8 +1477,7 @@ static void waitForNextUiFrame(bool animated=true, Uint32 requestedDeadline=0) {
        (g_toastUntil&&SDL_TICKS_PASSED(after,g_toastUntil))||
        (g_updateNoticeUntil&&SDL_TICKS_PASSED(after,g_updateNoticeUntil))||
        (g_navHeld&&SDL_TICKS_PASSED(after,g_navLast+85))) return;
-    // Static screens stay asleep, but periodically service the HOME/lifecycle
-    // state so app shutdown never waits on an unbounded SDL event wait.
+    // (closing the app raises no event)
     if(!appletMainLoop()){
       g_exitRequested=true;
       SDL_Event quit{};quit.type=SDL_QUIT;SDL_PushEvent(&quit);
@@ -1618,11 +1586,9 @@ struct Game {
   std::string key;
   std::string baseIdentity;
   std::string canonicalPath;
-  // Stable physical volume identity captured when the file was scanned.  Do
-  // not infer ownership from a mutable umsN: alias after a hotplug event.
+  // The drive it was found on: umsN: can be another one after a replug.
   std::string sourceStableId;
-  // The previous path-derived key and oldest filename-derived key are retained
-  // only for one-way migration and old forwarder compatibility.
+  // The keys until 1.0.9 and 1.0.8, for files and shortcuts from then
   std::string pathKey;
   std::string legacyKey;
   uint64_t fingerprint = 0;
@@ -1673,8 +1639,7 @@ static Uint32 g_backgroundSince=0;
 static std::unordered_set<std::string> g_favorites;
 static std::vector<Game*> g_visibleGames;
 static Uint64 g_coverUseSerial = 0;
-// Two maximum-size 8x3 pages fit without evicting the page being viewed.
-// Each decoded cover is capped at 360x540 RGBA (under 0.75 MiB).
+// Two full pages
 static constexpr size_t COVER_CACHE_LIMIT = 64;
 
 static Store g_recent;
@@ -1836,7 +1801,6 @@ static Store makeRuntimeConfig(const Store &global,const std::string &romPath) {
   return runtime;
 }
 static std::string join(const std::string &b, const std::string &n) { std::string r=b; if(!r.empty()&&r.back()=='/') r.pop_back(); return r+"/"+n; }
-static std::string foldedKey(std::string key);
 static bool pathAtOrBelow(const std::string &path,const std::string &root);
 
 static std::string normalizeLocationPath(const std::string &input) {
@@ -1942,9 +1906,7 @@ static void saveGameSources(const std::vector<std::string> &input) {
       }
     }
     if(!bindings[i].id.empty())continue;
-    // Saving while USB is still initializing must not erase a known stable
-    // binding. Match the exact previously resolved path only; never transfer
-    // a binding between arbitrary paths merely because an alias is similar.
+    // (a drive that is not mounted yet keeps its binding)
     for(const auto &old:persisted)if(pathIdentity(old.path)==pathIdentity(paths[i])){
       bindings[i].id=old.id;bindings[i].relative=old.relative;break;
     }
@@ -2403,10 +2365,8 @@ static void keepMetadata(const LibraryScanState &state){
   }
   if(state.migrated){ storeSave(g_titles,TITLES_INI); storeSave(g_recent,RECENT_INI); }
   if(!changed) return;
-  const bool moved=storeHas(g_global,"Library/IdentityCount");   // (the identities were in launcher.ini until 1.0.9)
   saveLibraryIdentities();
   storeSave(g_metadata,METADATA_INI);
-  if(moved) storeSave(g_global,LAUNCHER_INI);
 }
 
 static void reloadCover(Game &g);
@@ -3540,16 +3500,6 @@ static bool refreshConfiguredUsbSources(std::vector<std::string> &paths) {
       }
       continue;
     }
-    if(!isUsbStoragePath(path)) continue;
-    // A mutable umsN: path is accepted only while it is currently backed by a
-    // known volume.  Never search every disk for a coincidentally matching
-    // directory: an alias can be reused immediately after unplug/replug.
-    bool bound=false;
-    for(const auto &location:locations){
-      const std::string root=normalizeLocationPath(location.path);
-      if(pathAtOrBelow(path,root)){bound=true;break;}
-    }
-    if(!bound)continue;
   }
   if(changed){ saveGameSources(paths); storeSave(g_global,LAUNCHER_INI); }
   return changed;
@@ -3767,9 +3717,7 @@ static std::string runFileBrowser(const std::string &start,BrowserMode mode) {
           const std::string target=current.empty()?items[sel].path:current;
           const std::string usbId=usbIdForPath(target);
           if(!usbId.empty()&&confirmBox(tr("Safely eject USB drive?"),{target,tr("Close any game or transfer using this drive first.")})){
-            // A scan can own an open devoptab handle under this volume. Cancel
-            // and join it before unmount, then let the main library reconcile
-            // configured sources when returning from the file manager.
+            // (a scan can have files open there)
             stopGameScan();
             std::string error;if(SwitchStorage::SafelyEjectUsb(usbId,&error)){g_rescanAfterSettings=true;current.clear();sel=0;rebuild=true;toast(tr("USB drive ejected safely"));}
             else modalMessage(tr("USB eject failed"),{uiText(error.c_str())});
@@ -3791,10 +3739,6 @@ static std::string runFileBrowser(const std::string &start,BrowserMode mode) {
       }
       if(rebuild) break;
       g_page();
-      // Every hint here depends on the selected row or on the browser's state:
-      // "Actions" needs a real entry, "Paste" needs a loaded clipboard and a
-      // directory that can receive it, and "Eject USB" needs the selection to
-      // sit on removable storage.
       const BrowserItem &selected=items[sel];
       std::vector<FootItem> hints;
       if(const char *confirm=browserConfirmHint(selected,mode)) hints.push_back({"A",confirm});
@@ -3903,7 +3847,7 @@ static bool importBackground(const std::string &selected,std::string &destinatio
   return true;
 }
 
-static void scanBackgrounds(const std::string &directory,int,std::vector<std::string> &paths) {
+static void scanBackgrounds(const std::string &directory,std::vector<std::string> &paths) {
   std::vector<DrasticBackgroundEntry> entries(512);
   const size_t count=drastic_background_scan(directory.c_str(),entries.data(),entries.size());
   for(size_t i=0;i<count;i++)paths.push_back(entries[i].path);
@@ -4020,7 +3964,7 @@ static void applyBackgroundLayout(const std::string &path) {
 static void chooseBackground(const Opt &option) {
   std::vector<std::string> paths,labels;
   for(const auto &style:BACKGROUND_STYLES){paths.push_back(style.val);labels.push_back(tr(style.label));}
-  std::vector<std::string> images;scanBackgrounds(BACKGROUNDS_DIR,0,images);
+  std::vector<std::string> images;scanBackgrounds(BACKGROUNDS_DIR,images);
   std::sort(images.begin(),images.end());
   // The images have the name of their folder above them.
   std::vector<ui::List::Group> groups{{0,""}};
@@ -4279,8 +4223,7 @@ static bool optEnabled(const Opt &o) {
     return false;
   if(!o.gateKey) return true;
   const char *value=iniGet(o.gateKey,"");
-  /* A leading '=' makes a gate opt-in for one choice; existing gates remain
-     enabled for every value except gateOff. */
+  // '=' in front: only for this value. Else for all but this one.
   return o.gateOff&&o.gateOff[0]=='='
       ? strcmp(value,o.gateOff+1)==0
       : strcmp(value,o.gateOff)!=0;
@@ -5509,8 +5452,6 @@ static void runUpdateScreen() {
       ui::Line({bodyX,barY-36,bodyWidth,28},progress,18,ui::SOFT,0);
       drawFooterHints({{"B","Cancel"}});
     } else {
-      // A changes meaning with the state and is absent where it does nothing;
-      // B is deliberately dead once the update is installed.
       std::vector<FootItem> hints;
       if(snapshot.state==LauncherUpdateState::UpdateAvailable) hints.push_back({"A","Download"});
       else if(snapshot.state==LauncherUpdateState::Error||
@@ -5835,8 +5776,6 @@ static void drawPendingToast() {
   ui::Line({box.x+32,box.y,box.w-62,box.h},g_toastMessage,20,ui::INK,0,true);
 }
 
-// Boot progress: the launcher cannot pump events yet, so this just paints the
-// logo and the current step and presents it.
 static void bootStatus(const char *step){
   clearUiBackground();
   int width=0,height=0;
@@ -6752,13 +6691,7 @@ static int perGameMenu(Game &g, SDL_GameController *pad) {
   }
 }
 
-// ---------------------------------------------------------------------------
-// First-launch setup progress
-// ---------------------------------------------------------------------------
-// The bundled core, emulator NRO and resources are copied out of romfs on the
-// first launch after an update. The copy stays on the UI thread and repaints
-// between chunks; nothing is drawn until a byte is actually written, so an
-// up-to-date install still launches instantly.
+// The core, the emulator and its files are copied out of romfs at the first launch after an update.
 static long long   g_setupTotal=0,g_setupDone=0;
 static int         g_setupPct=-1;
 static bool        g_setupAborted=false;
@@ -6992,8 +6925,7 @@ static ui::Grid libraryGrid(){
   const SDL_FRect area{ui::Margin(),top,SW-ui::Margin()*2,SH-footerHeight()-12-top};
   int columns=g_gridColumns,rows=g_gridRows;
   if(g_launcherPortrait){
-    /* Preserve the configured number of games per page, but choose the
-       factorisation that gives covers the largest usable portrait footprint. */
+    // (as many games per page as configured, with covers as large as possible)
     const int capacity=g_gridColumns*g_gridRows;
     float best=0;
     for(int candidate=1;candidate<=capacity;candidate++){
@@ -7184,8 +7116,6 @@ static void cleanupLauncher() {
   // Fence the updater's SDL wake callback before any SDL object is destroyed.
   LauncherUpdate_SetWakeCallback(nullptr,nullptr);
   LauncherUpdate_Shutdown();
-  // The worker may still be decoding an SD image into a software surface.  It
-  // must finish before game records and SDL_image are torn down.
   stopCoverDecodeWorker();
   drastic_background_loader_destroy(g_backgroundPreviewLoader);g_backgroundPreviewLoader=nullptr;
   drastic_background_shutdown();
@@ -7333,8 +7263,7 @@ int main(int argc, char **argv){
   if(SDL_GetRendererOutputSize(g_ren,&SW,&SH)!=0) return startupFailure("Could not query the display size.");
   g_outputW=SW;
   g_outputH=SH;
-  // Establish the 720p logical space and its scale before any font is opened:
-  // reloadUiFonts() sizes its faces from g_uiScale.
+  // (before the fonts, which need the scale)
   if(!configureLauncherOrientation(0))
     return startupFailure("Could not configure the launcher display.");
   ui::Init(g_ren);
@@ -7354,9 +7283,6 @@ int main(int argc, char **argv){
     runAppletInstaller();cleanupLauncher();return 0;
   }
 
-  // First boot creates the data directories, retires legacy hosts and brings up
-  // networking before the library scan. None of it drew a frame, so the console
-  // sat on black for seconds. Each step now reports itself under the logo.
   bootStatus("Network");
   g_griddbReady=griddb_global_init();
   if(!g_griddbReady&&R_SUCCEEDED(socketInitializeDefault())) g_storageSocketReady=true;
@@ -7456,8 +7382,7 @@ int main(int argc, char **argv){
   if(!ensureBundledShaders())
     return startupFailure("Could not install the bundled custom shaders.");
   mkdir(BACKGROUNDS_DIR,0777);
-  /* Retire only the app-installed logo from earlier builds. User artwork
-   * with the same filename in another folder remains available. */
+  // (older versions had this one)
   remove((std::string(BACKGROUNDS_DIR)+"/Bundled/DS Logo.png").c_str());
   remove((std::string(BACKGROUNDS_DIR)+"/Bundled/licenses/ds-logo/LICENSE").c_str());
   if(!extractTree("romfs:/backgrounds",std::string(BACKGROUNDS_DIR)+"/Bundled",false))
@@ -7533,9 +7458,7 @@ int main(int argc, char **argv){
   if(!silentDirectForwarder) startGameScan(std::move(initialGamePaths),true);
 
   int sel=0;
-  // Only follow the selected game across an incoming scan batch once the user
-  // has actually picked something; otherwise a streaming batch would drag the
-  // cursor around before the first input.
+  // The user moved: the selection stays on its game while the scan goes on.
   bool keepLibrarySelection=false;
   bool running=true,launch=false,userExit=false;
   std::string launchKey,launchPathKey,launchLegacyKey,launchPath;
@@ -7689,9 +7612,7 @@ libraryLoop:
         std::unordered_set<std::string> connectedUsbIds;
         for(const auto &location:SwitchStorage::ListUsbLocations())connectedUsbIds.insert(location.id);
         removeUnavailableUsbGames(connectedUsbIds);
-        // Reconstruct every source from its persisted stable binding before
-        // considering the new topology.  Keeping an old resolved umsN: string
-        // across this boundary can silently bind it to a different disk.
+        // (from what is saved: umsN: can be another drive now)
         gamePaths=loadGameSources();
         refreshConfiguredUsbSources(gamePaths);
         std::vector<std::string> usbSources;for(const std::string &source:gamePaths)if(isUsbStoragePath(source))usbSources.push_back(source);
@@ -7853,8 +7774,6 @@ libraryLoop:
     applyGlobalRetroAchievementsSettings(effective);
     retireDSLogoBackground(effective);
     normalizeCpuThreads(effective);
-    /* Renderer remains a per-game option. The unified host reads this merged
-       profile and selects Deko3D, Vulkan, native NVC0 or Zink at startup. */
     const char *configuredRenderer=storeGet(effective,"Wrapper/Renderer","deko3d");
     std::string renderer=!strcmp(configuredRenderer,"vk")?"vk":
                          !strcmp(configuredRenderer,"gl")?"gl":
@@ -7876,8 +7795,7 @@ libraryLoop:
     std::string emulatorSource="romfs:/emu/DrasticDS_nx.nro";
     std::string emulatorDestination=std::string(EMU_HOST_DIR)+"/DrasticDS_nx.nro";
     emulatorNro=emulatorDestination;
-    // One bar across all three stages: measure every source up front and let the
-    // copy loop tick it. A stage that is already current snaps to its boundary.
+    // One bar for all of them
     const long long coreBytes=setupFileBytes(coreSource.c_str());
     const long long emulatorBytes=setupFileBytes(emulatorSource.c_str());
     const long long resourceBytes=setupFileBytes("romfs:/res/game_database.xml")+
