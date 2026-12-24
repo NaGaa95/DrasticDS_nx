@@ -7296,7 +7296,6 @@ struct ExitLock {
 
 int main(int argc, char **argv){
   const ExitLock exitLock;
-  extern std::string g_forwarderSelfPath;
   if(argc>=1&&argv[0]&&argv[0][0]) g_forwarderSelfPath=argv[0];
   g_launcherNroPath=launcherNroPath();
   std::string updateRecoveryError;
@@ -7468,6 +7467,19 @@ int main(int argc, char **argv){
     if(!candidate.empty()&&hasGameExtension(candidate.c_str()))
       positionalForwarderPath=candidate;
   }
+  // A shortcut's game is usually still where it was last.
+  std::string shortcutKey,shortcutPath;
+  if(positionalForwarderPath.empty()) for(int argument=1;argument+1<argc;argument++) if(!strcmp(argv[argument],"-g")){ shortcutKey=argv[argument+1]; break; }
+  if(!shortcutKey.empty()) for(const auto &record:g_libraryIdentities) if(record.id==shortcutKey&&!record.retired) shortcutPath=record.currentPath;
+  const auto unchanged=[](const std::string &path){
+    struct stat info{};
+    if(path.empty()||stat(path.c_str(),&info)!=0||!S_ISREG(info.st_mode)) return false;
+    Game game;
+    game.fileSize=(long long)info.st_size;
+    game.modified=(long long)info.st_mtime;
+    return recallFile(g_metadata,pathIdentity(path),game);
+  };
+  if(unchanged(shortcutPath)) positionalForwarderPath=shortcutPath;
   const bool silentDirectForwarder=!positionalForwarderPath.empty();
 
   std::vector<std::string> gamePaths=loadGameSources();
@@ -7557,11 +7569,9 @@ int main(int argc, char **argv){
   bool forwarderDirectPath=silentDirectForwarder;
   std::string forwarderKey=positionalForwarderPath;
   if(forwarderDirectPath) forwarderMatched=prepareDirectForwarderGame(forwarderKey);
-  if(!forwarderRequested) for(int argument=1;argument+1<argc;argument++) if(!strcmp(argv[argument],"-g")){
+  if(!forwarderRequested&&!shortcutKey.empty()){
     forwarderRequested=true;
-    forwarderKey=argv[argument+1];
-    if(Game *game=findGameByKey(forwarderKey)){ selectGame(*game); forwarderMatched=true; }
-    break;
+    forwarderKey=shortcutKey;
   }
   if(!forwarderRequested&&g_griddbReady&&!g_launcherNroPath.empty()&&
      strcmp(storeGet(g_global,"Wrapper/CheckUpdatesAtBoot","true"),"false")!=0)
@@ -7640,7 +7650,8 @@ libraryLoop:
     if(forwarderPending){
       if(forwarderDirectPath){
         if(prepareDirectForwarderGame(forwarderKey)) forwarderPending=false;
-      }else if(Game *game=findGameByKey(forwarderKey)){
+      }else if(unchanged(shortcutPath)&&prepareDirectForwarderGame(shortcutPath)) forwarderPending=false;
+      else if(Game *game=findGameByKey(forwarderKey)){
         selectGame(*game);forwarderPending=false;
       }
     }
@@ -7665,18 +7676,11 @@ libraryLoop:
         if(!usbSources.empty())pendingMountedSources=std::move(usbSources);
         sel=0;
         if(!selected.empty()) for(size_t index=0;index<g_visibleGames.size();index++) if(g_visibleGames[index]->key==selected){ sel=(int)index; break; }
-        if(forwarderPending){
-          if(forwarderDirectPath){
-            if(prepareDirectForwarderGame(forwarderKey)) forwarderPending=false;
-          }else if(Game *game=findGameByKey(forwarderKey)){
-            selectGame(*game);
-            forwarderPending=false;
-          }
-        }
       }
       if(!running) break;
     }
-    if(forwarderPending&&SDL_TICKS_PASSED(SDL_GetTicks(),forwarderDeadline)){
+    if(forwarderPending&&SDL_TICKS_PASSED(SDL_GetTicks(),forwarderDeadline)&&
+       !g_libraryScan&&storageIntegrated&&pendingMountedSources.empty()){
       forwarderPending=false;modalMessageStatic("Game not found",{"The shortcut's game is not in the current library.","","Reconnect its storage or update the game folders."});running=false;
     }
     if(forwarderPending){
@@ -7689,10 +7693,8 @@ libraryLoop:
         }
       }
       if(!running) break;
-      if(!forwarderDirectPath) renderUsbForwarderWait();
-    Uint32 nextDeadline=forwarderDeadline;
-    if(usbRefreshAt&&(!nextDeadline||SDL_TICKS_PASSED(nextDeadline,usbRefreshAt)))nextDeadline=usbRefreshAt;
-    waitForNextUiFrame(true,nextDeadline);
+      renderUsbForwarderWait();
+      waitForNextUiFrame(true,SDL_GetTicks()+16);
       continue;
     }
     SDL_Event event; navRepeat();
@@ -7790,7 +7792,7 @@ libraryLoop:
     }
     sel=std::clamp(sel,0,std::max(0,(int)g_visibleGames.size()-1));
     renderGrid(sel);
-    waitForNextUiFrame(true,usbRefreshAt);
+    waitForNextUiFrame(true,g_libraryScan?SDL_GetTicks()+16:usbRefreshAt);
   }
 
   if(userExit&&g_ren){
