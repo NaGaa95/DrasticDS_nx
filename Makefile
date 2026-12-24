@@ -40,7 +40,9 @@ INCLUDES += $(RCHEEVOS)/include $(RCHEEVOS)/src
 # options for code generation
 #---------------------------------------------------------------------------------
 ARCH	:=	-march=armv8-a+crc+crypto -mtune=cortex-a57 -mtp=soft -fPIE
-OPTIMIZATION := -O3 -flto=auto
+# -flto=auto can miss cores: it finds one on an ARM PC
+LTO_JOBS ?= $(or $(shell nproc 2>/dev/null),auto)
+OPTIMIZATION := -O3 -flto=$(LTO_JOBS)
 
 DEFINES	:=	-D__SWITCH__ -DDRASTIC_NX_VERSION='"$(APP_VERSION)"'
 # drastic_cheevos.c does the locking, and only .nds files are identified.
