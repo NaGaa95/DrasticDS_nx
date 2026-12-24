@@ -3398,7 +3398,10 @@ static bool connectSmbShare(const SwitchStorage::SmbShare &share) {
   return connected;
 }
 
+static std::atomic_bool g_retryShares{true};   // until the user looks after the shares
+
 static void networkSharesScreen() {
+  g_retryShares=false;
   const SettingsPage open;
   int sel=0;
   auto shares=loadSmbSharesFromStore();
@@ -7486,22 +7489,42 @@ int main(int argc, char **argv){
   bool hasUsbSource=!silentDirectForwarder&&hasConfiguredUsbSource(gamePaths);
   const bool directForwarderUsesUsb=silentDirectForwarder&&isUsbStoragePath(positionalForwarderPath);
   const bool startupHasUsbSource=hasUsbSource||directForwarderUsesUsb;
-  const std::vector<SwitchStorage::SmbShare> startupSmbShares=loadSmbSharesFromStore();
-  std::atomic<bool> storageInitDone{false},storageInitCancel{false};
+  std::vector<SwitchStorage::SmbShare> startupSmbShares=loadSmbSharesFromStore();
+  // (the share of a shortcut's game first)
+  std::stable_partition(startupSmbShares.begin(),startupSmbShares.end(),[&](const SwitchStorage::SmbShare &share){
+    return pathAtOrBelow(shortcutPath,SwitchStorage::SmbRootPath(share.id)); });
+  std::atomic<bool> usbStarted{false},storageInitDone{false},storageInitCancel{false};
+  std::mutex mountedRootsMutex;
+  std::vector<std::string> mountedRoots;   // shares that have been connected
   std::thread storageInitWorker([&,startupHasUsbSource,startupSmbShares,positionalForwarderPath]{
     SwitchStorage::SetUsbStatusCallback(usbStatusWake,nullptr);
-    if(startupHasUsbSource&&!storageInitCancel.load())SwitchStorage::InitializeUsb();
+    if(startupHasUsbSource) SwitchStorage::InitializeUsb();
+    usbStarted=true;
+    wakeUi();
+    const auto connect=[&](const SwitchStorage::SmbShare &share){
+      if(!SwitchStorage::MountSmb(share,nullptr,&storageInitCancel)) return false;
+      std::lock_guard<std::mutex> lock(mountedRootsMutex);
+      mountedRoots.push_back(SwitchStorage::SmbRootPath(share.id));
+      wakeUi();
+      return true;
+    };
+    std::vector<SwitchStorage::SmbShare> missing;
     for(const auto &share:startupSmbShares){
-      if(storageInitCancel.load())break;
-      const bool required=silentDirectForwarder&&
-        pathAtOrBelow(positionalForwarderPath,SwitchStorage::SmbRootPath(share.id));
-      if((!silentDirectForwarder&&share.autoMount)||required){
-        std::string error;SwitchStorage::MountSmb(share,&error,&storageInitCancel);
-      }
+      if(storageInitCancel) break;
+      const std::string root=SwitchStorage::SmbRootPath(share.id);
+      if(silentDirectForwarder?!pathAtOrBelow(positionalForwarderPath,root):!share.autoMount) continue;
+      if(!connect(share)) missing.push_back(share);
     }
-    storageInitDone=true;wakeUi();
+    storageInitDone=true;
+    wakeUi();
+    // The Wi-Fi or the server may still be waking up: a share that can't be reached is tried again, for a minute.
+    for(const int pause:{5,10,20,40}){
+      for(int wait=0;wait<pause*10&&!missing.empty()&&!storageInitCancel&&g_retryShares;++wait) svcSleepThread(100'000'000);
+      if(storageInitCancel||!g_retryShares) break;
+      missing.erase(std::remove_if(missing.begin(),missing.end(),connect),missing.end());
+    }
   });
-  uint64_t usbGeneration=0;Uint32 usbRefreshAt=0;bool storageIntegrated=false;
+  uint64_t usbGeneration=0;Uint32 usbRefreshAt=0;
   std::vector<std::string> initialGamePaths;
   for(const std::string &source:gamePaths)
     if(!isUsbStoragePath(source)&&source.rfind(UNAVAILABLE_USB_PREFIX,0)!=0&&
@@ -7577,6 +7600,7 @@ int main(int argc, char **argv){
      strcmp(storeGet(g_global,"Wrapper/CheckUpdatesAtBoot","true"),"false")!=0)
     LauncherUpdate_StartCheck(installedReleaseTag());
   bool forwarderPending=forwarderRequested&&!forwarderMatched;
+  const bool shortcutOnDrive=isUsbStoragePath(shortcutPath)||isConfiguredSmbStoragePath(shortcutPath,startupSmbShares);
   const Uint32 forwarderDeadline=forwarderPending?SDL_GetTicks()+10000:0;
   if(forwarderPending&&!usbRefreshAt) usbRefreshAt=SDL_GetTicks()+300;
   std::vector<std::string> pendingMountedSources;
@@ -7639,25 +7663,23 @@ libraryLoop:
       startGameScan(std::move(pendingMountedSources),false);pendingMountedSources.clear();
     }
     if(sel>=(int)g_visibleGames.size())sel=std::max(0,(int)g_visibleGames.size()-1);
-    if(storageInitDone.load()&&!storageIntegrated){
-      if(storageInitWorker.joinable())storageInitWorker.join();
-      storageIntegrated=true;
-      usbGeneration=SwitchStorage::UsbStatusGeneration();gamePaths=loadGameSources();refreshConfiguredUsbSources(gamePaths);
-      if(!silentDirectForwarder) for(const std::string &source:gamePaths)
-          if(isUsbStoragePath(source)||isConfiguredSmbStoragePath(source,startupSmbShares))
-            pendingMountedSources.push_back(source);
+    {
+      std::lock_guard<std::mutex> lock(mountedRootsMutex);
+      if(!silentDirectForwarder) for(const std::string &root:mountedRoots) for(const std::string &source:gamePaths)
+        if(pathAtOrBelow(source,root)) pendingMountedSources.push_back(source);
+      mountedRoots.clear();
     }
     if(forwarderPending){
       if(forwarderDirectPath){
         if(prepareDirectForwarderGame(forwarderKey)) forwarderPending=false;
-      }else if(unchanged(shortcutPath)&&prepareDirectForwarderGame(shortcutPath)) forwarderPending=false;
+      }else if(shortcutOnDrive&&unchanged(shortcutPath)&&prepareDirectForwarderGame(shortcutPath)) forwarderPending=false;
       else if(Game *game=findGameByKey(forwarderKey)){
         selectGame(*game);forwarderPending=false;
       }
     }
     if(!running)break;
     pollUpdateNotification();
-    if(hasUsbSource&&storageIntegrated){
+    if(hasUsbSource&&usbStarted){
       const Uint32 now=SDL_GetTicks();
       const uint64_t generation=SwitchStorage::UsbStatusGeneration();
       if(generation!=usbGeneration){ usbGeneration=generation; usbRefreshAt=now+300; }
@@ -7673,14 +7695,15 @@ libraryLoop:
         gamePaths=loadGameSources();
         refreshConfiguredUsbSources(gamePaths);
         std::vector<std::string> usbSources;for(const std::string &source:gamePaths)if(isUsbStoragePath(source))usbSources.push_back(source);
-        if(!usbSources.empty())pendingMountedSources=std::move(usbSources);
+        pendingMountedSources.erase(std::remove_if(pendingMountedSources.begin(),pendingMountedSources.end(),isUsbStoragePath),pendingMountedSources.end());
+        pendingMountedSources.insert(pendingMountedSources.end(),usbSources.begin(),usbSources.end());
         sel=0;
         if(!selected.empty()) for(size_t index=0;index<g_visibleGames.size();index++) if(g_visibleGames[index]->key==selected){ sel=(int)index; break; }
       }
       if(!running) break;
     }
     if(forwarderPending&&SDL_TICKS_PASSED(SDL_GetTicks(),forwarderDeadline)&&
-       !g_libraryScan&&storageIntegrated&&pendingMountedSources.empty()){
+       !g_libraryScan&&storageInitDone&&pendingMountedSources.empty()){
       forwarderPending=false;modalMessageStatic("Game not found",{"The shortcut's game is not in the current library.","","Reconnect its storage or update the game folders."});running=false;
     }
     if(forwarderPending){
