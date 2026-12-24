@@ -35,6 +35,9 @@ namespace
 	constexpr std::uint64_t kMinimumNroSize = 1024 * 1024;
 	constexpr std::uint64_t kMaximumNroSize = 512ULL * 1024 * 1024;
 
+	// Attempts in a row that bring nothing, before a download that keeps being cut off is given up
+	constexpr int kMaximumAttempts = 8;
+
 	std::mutex s_mutex;
 	std::thread s_worker;
 	LauncherUpdateState s_state{LauncherUpdateState::Idle};
@@ -42,7 +45,7 @@ namespace
 	std::string s_error;
 	std::atomic_bool s_cancel{false};
 	std::atomic_uint64_t s_downloaded{0};
-	std::atomic_uint64_t s_total{0};
+	std::atomic_bool s_reconnecting{false};
 	std::atomic<LauncherUpdateWakeCallback> s_wakeCallback{nullptr};
 	std::atomic<void*> s_wakeUserdata{nullptr};
 	std::atomic<std::int64_t> s_lastProgressWakeNs{0};
@@ -277,13 +280,7 @@ namespace
 			error = "GitHub returned a release without a valid tag.";
 			return false;
 		}
-		JsonString(json, "name", release.name);
 		JsonString(json, "body", release.notes);
-		JsonString(json, "html_url", release.pageUrl);
-		if (release.name.empty())
-			release.name = release.tag;
-		if (release.notes.empty())
-			release.notes = "No release notes were provided.";
 
 		int bestAsset = -1;
 		const auto assets = JsonArrayObjects(json, "assets");
@@ -461,6 +458,13 @@ namespace
 		std::uint64_t written{};
 		std::uint64_t maximum{};
 		bool writeFailed{};
+
+		void Restart()
+		{
+			std::fseek(file, 0, SEEK_SET);
+			sha256ContextCreate(&hash);
+			written = 0;
+		}
 	};
 
 	size_t FileWrite(void* pointer, size_t size, size_t count, void* userdata)
@@ -478,18 +482,74 @@ namespace
 		sha256ContextUpdate(&download.hash, pointer, bytes);
 		download.written += bytes;
 		s_downloaded.store(download.written, std::memory_order_relaxed);
-		WakeUi(true);
+		s_reconnecting.store(false, std::memory_order_relaxed);
 		return bytes;
 	}
 
-	int DownloadProgress(void*, curl_off_t total, curl_off_t current, curl_off_t, curl_off_t)
+	int DownloadProgress(void*, curl_off_t, curl_off_t, curl_off_t, curl_off_t)
 	{
-		if (total > 0)
-			s_total.store(static_cast<std::uint64_t>(total), std::memory_order_relaxed);
-		if (current >= 0)
-			s_downloaded.store(static_cast<std::uint64_t>(current), std::memory_order_relaxed);
 		WakeUi(true);
 		return s_cancel.load(std::memory_order_relaxed) ? 1 : 0;
+	}
+
+	enum class Attempt
+	{
+		Complete,
+		Interrupted, // worth another one
+		Failed
+	};
+
+	// One attempt to get the rest of the file.
+	Attempt FetchRest(const LauncherReleaseInfo& release, FileDownload& download, std::string& error)
+	{
+		CURL* curl = curl_easy_init();
+		if (!curl)
+		{
+			error = "Could not initialize the update download.";
+			return Attempt::Failed;
+		}
+		char curlError[CURL_ERROR_SIZE]{};
+		curl_easy_setopt(curl, CURLOPT_URL, release.assetUrl.c_str());
+		curl_easy_setopt(curl, CURLOPT_WRITEFUNCTION, FileWrite);
+		curl_easy_setopt(curl, CURLOPT_WRITEDATA, &download);
+		curl_easy_setopt(curl, CURLOPT_MAXFILESIZE_LARGE, static_cast<curl_off_t>(release.assetSize));
+		curl_easy_setopt(curl, CURLOPT_RESUME_FROM_LARGE, static_cast<curl_off_t>(download.written));
+		curl_easy_setopt(curl, CURLOPT_FAILONERROR, 1L);
+		curl_easy_setopt(curl, CURLOPT_ERRORBUFFER, curlError);
+		SetCommonCurlOptions(curl);
+		curl_easy_setopt(curl, CURLOPT_XFERINFOFUNCTION, DownloadProgress);
+		const CURLcode result = curl_easy_perform(curl);
+		long responseCode = 0;
+		curl_easy_getinfo(curl, CURLINFO_RESPONSE_CODE, &responseCode);
+		curl_easy_cleanup(curl);
+
+		if (result == CURLE_OK && !download.writeFailed && download.written == release.assetSize)
+			return Attempt::Complete;
+		error = curlError[0] ? curlError : "The update download failed.";
+		if (download.writeFailed || s_cancel.load(std::memory_order_relaxed))
+			return Attempt::Failed;
+		if (result == CURLE_RANGE_ERROR || responseCode == 416)
+		{
+			// (the server only gives the whole file)
+			download.Restart();
+			return Attempt::Interrupted;
+		}
+		const bool refused = result == CURLE_HTTP_RETURNED_ERROR && responseCode < 500 && responseCode != 408 && responseCode != 429;
+		return refused || result == CURLE_PEER_FAILED_VERIFICATION ? Attempt::Failed : Attempt::Interrupted;
+	}
+
+	// False when it was cancelled.
+	bool WaitBeforeRetry(int seconds)
+	{
+		s_reconnecting.store(true, std::memory_order_relaxed);
+		WakeUi();
+		for (int tenths = seconds * 10; tenths > 0; --tenths)
+		{
+			if (s_cancel.load(std::memory_order_relaxed))
+				return false;
+			std::this_thread::sleep_for(std::chrono::milliseconds(100));
+		}
+		return true;
 	}
 
 	bool HasDownloadSpace(const std::string& path, std::uint64_t size)
@@ -563,32 +623,21 @@ namespace
 			error = "Could not create the update file on the SD card.";
 			return false;
 		}
+		// (curl hands over 16 KiB at a time)
+		std::setvbuf(file, nullptr, _IOFBF, 1024 * 1024);
 		FileDownload download{};
 		download.file = file;
 		download.maximum = release.assetSize;
 		sha256ContextCreate(&download.hash);
-		CURL* curl = curl_easy_init();
-		if (!curl)
+		Attempt attempt = Attempt::Interrupted;
+		for (int inVain = 0; attempt == Attempt::Interrupted;)
 		{
-			std::fclose(file);
-			std::remove(temporary.c_str());
-			error = "Could not initialize the update download.";
-			return false;
+			const std::uint64_t before = download.written;
+			attempt = FetchRest(release, download, error);
+			inVain = download.written > before ? 1 : inVain + 1;
+			if (attempt == Attempt::Interrupted && (inVain >= kMaximumAttempts || !WaitBeforeRetry(inVain)))
+				break;
 		}
-		char curlError[CURL_ERROR_SIZE]{};
-		curl_easy_setopt(curl, CURLOPT_URL, release.assetUrl.c_str());
-		curl_easy_setopt(curl, CURLOPT_WRITEFUNCTION, FileWrite);
-		curl_easy_setopt(curl, CURLOPT_WRITEDATA, &download);
-		curl_easy_setopt(curl, CURLOPT_MAXFILESIZE_LARGE, static_cast<curl_off_t>(release.assetSize));
-		curl_easy_setopt(curl, CURLOPT_FAILONERROR, 1L);
-		curl_easy_setopt(curl, CURLOPT_ERRORBUFFER, curlError);
-		SetCommonCurlOptions(curl);
-		curl_easy_setopt(curl, CURLOPT_XFERINFOFUNCTION, DownloadProgress);
-
-		const CURLcode result = curl_easy_perform(curl);
-		long responseCode = 0;
-		curl_easy_getinfo(curl, CURLINFO_RESPONSE_CODE, &responseCode);
-		curl_easy_cleanup(curl);
 		bool fileOk = !download.writeFailed;
 		if (std::fflush(file) != 0 || fsync(fileno(file)) != 0)
 			fileOk = false;
@@ -602,10 +651,11 @@ namespace
 			error = "Update download cancelled.";
 			return false;
 		}
-		if (result != CURLE_OK || responseCode < 200 || responseCode >= 300 || !fileOk)
+		if (attempt != Attempt::Complete || !fileOk)
 		{
 			std::remove(temporary.c_str());
-			error = curlError[0] ? curlError : "The update download failed.";
+			if (!fileOk)
+				error = "The update could not be written to the SD card.";
 			return false;
 		}
 
@@ -703,7 +753,6 @@ bool LauncherUpdate_StartCheck(const std::string& installedTag)
 	JoinWorker();
 	s_cancel.store(false, std::memory_order_relaxed);
 	s_downloaded.store(0, std::memory_order_relaxed);
-	s_total.store(0, std::memory_order_relaxed);
 	{
 		std::scoped_lock lock(s_mutex);
 		s_state = LauncherUpdateState::Checking;
@@ -757,7 +806,7 @@ bool LauncherUpdate_StartDownload(const std::string& launcherPath)
 	JoinWorker();
 	s_cancel.store(false, std::memory_order_relaxed);
 	s_downloaded.store(0, std::memory_order_relaxed);
-	s_total.store(release.assetSize, std::memory_order_relaxed);
+	s_reconnecting.store(false, std::memory_order_relaxed);
 	{
 		std::scoped_lock lock(s_mutex);
 		s_error.clear();
@@ -824,7 +873,7 @@ LauncherUpdateSnapshot LauncherUpdate_GetSnapshot()
 		snapshot.error = s_error;
 	}
 	snapshot.downloaded = s_downloaded.load(std::memory_order_relaxed);
-	snapshot.total = s_total.load(std::memory_order_relaxed);
+	snapshot.reconnecting = s_reconnecting.load(std::memory_order_relaxed);
 	return snapshot;
 }
 

@@ -1,5 +1,6 @@
 #pragma once
 #include <atomic>
+#include <cstddef>
 #include <string>
 #include <vector>
 
@@ -40,8 +41,10 @@ int griddb_fetch_background(const std::string &apiKey, long gameId,
                             const std::string &outPath,
                             const std::atomic_bool *cancel = nullptr);
 
-int griddb_fetch_icons(const std::string &key, const std::string &title,
-                       const std::string &outDir, int maxCount,
+// Icons for a game's HOME Menu shortcut: up to maxCount square covers, then icons, downloaded to outDir.
+int griddb_fetch_icons(const std::string &apiKey, long gameId,
+                       const std::string &outDir, size_t maxCount,
+                       std::vector<std::string> &paths,
                        const std::atomic_bool *cancel = nullptr);
 
 bool griddb_global_init(void);
