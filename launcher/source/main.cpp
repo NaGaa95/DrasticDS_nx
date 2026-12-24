@@ -31,7 +31,7 @@
 #include <sys/stat.h>
 #include <sys/statvfs.h>
 #include <unistd.h>
-#include <dirent.h>
+#include <fcntl.h>
 
 #include "griddb.h"
 #include "forwarder.h"
@@ -2899,8 +2899,15 @@ static bool promptTextMode(const char *header, const char *initial, char *out, s
   if (guideText) swkbdConfigSetGuideText(&kbd, tr(guideText));
   if (initial && *initial) swkbdConfigSetInitialText(&kbd, initial);
   swkbdConfigSetStringLenMax(&kbd, (u32)(outSize - 1));
-  Result rc = swkbdShow(&kbd, out, outSize);
+  // (a character takes up to three bytes, and swkbdShow ends the text behind a buffer it doesn't fit in)
+  std::vector<char> text(outSize * 3);
+  Result rc = swkbdShow(&kbd, text.data(), text.size());
   swkbdClose(&kbd);
+  size_t length = R_SUCCEEDED(rc) ? strlen(text.data()) : 0;
+  if (length >= outSize)
+    for (length = outSize - 1; length && ((unsigned char)text[length] & 0xC0) == 0x80;) length--;
+  memcpy(out, text.data(), length);
+  out[length] = 0;
   return R_SUCCEEDED(rc) && (allowEmpty || out[0]);
 }
 static bool promptText(const char *header, const char *initial, char *out, size_t outSize) {
@@ -3548,7 +3555,7 @@ static bool refreshConfiguredUsbSources(std::vector<std::string> &paths) {
 static void renderUsbForwarderWait() {
   SDL_SetRenderDrawColor(g_ren,0,0,0,255);
   SDL_RenderClear(g_ren);
-  SDL_RenderPresent(g_ren);
+  presentUi();
 }
 
 static void ensureSavedPathMountedAtStartup(const std::string &path) {
@@ -4176,8 +4183,6 @@ static bool parseCustomShaderInfo(const std::string &absolute,
     info.dekoReady=dekoFileReady(base+".vert.dksh",0)&&
                   dekoFileReady(base+".frag.dksh",4);
   }
-  if(g_uiTarget && SDL_GetRenderTarget(g_ren)!=g_uiTarget)
-    SDL_SetRenderTarget(g_ren,g_uiTarget);
   return true;
 }
 
@@ -4185,25 +4190,21 @@ static void scanCustomShaderDirectory(const std::string &absolute,
                                       const std::string &relative,int depth,
                                       std::vector<CustomShaderInfo> &shaders) {
   if(depth>8||shaders.size()>=512) return;
-  DIR *directory=opendir(absolute.c_str()); if(!directory) return;
-  while(dirent *entry=readdir(directory)){
-    if(!strcmp(entry->d_name,".")||!strcmp(entry->d_name,"..")) continue;
-    std::string name=entry->d_name;
-    std::string childAbsolute=absolute+"/"+name;
-    std::string childRelative=relative.empty()?name:relative+"/"+name;
-    struct stat status{}; if(stat(childAbsolute.c_str(),&status)!=0) continue;
-    if(S_ISDIR(status.st_mode)){
-      if(name.size()>=5&&(!strcasecmp(name.c_str()+name.size()-5,".nxvk")||
-                         !strcasecmp(name.c_str()+name.size()-5,".nxdk"))) continue;
-      scanCustomShaderDirectory(childAbsolute,childRelative,depth+1,shaders);
-    }else if(S_ISREG(status.st_mode)&&name.size()>=4&&
-             !strcasecmp(name.c_str()+name.size()-4,".dfx")){
-      CustomShaderInfo shader;
-      if(parseCustomShaderInfo(childAbsolute,childRelative,shader))
-        shaders.push_back(std::move(shader));
-    }
+  std::vector<FolderEntry> entries;
+  ListFolder(absolute,entries);
+  const auto endsWith=[](const std::string &name,const char *extension){
+    const size_t length=strlen(extension);
+    return name.size()>=length&&!strcasecmp(name.c_str()+name.size()-length,extension);
+  };
+  for(const FolderEntry &entry:entries){
+    const std::string child=absolute+"/"+entry.name,childRelative=relative.empty()?entry.name:relative+"/"+entry.name;
+    CustomShaderInfo shader;
+    if(entry.folder){
+      if(!endsWith(entry.name,".nxvk")&&!endsWith(entry.name,".nxdk"))
+        scanCustomShaderDirectory(child,childRelative,depth+1,shaders);
+    }else if(entry.file&&endsWith(entry.name,".dfx")&&parseCustomShaderInfo(child,childRelative,shader))
+      shaders.push_back(std::move(shader));
   }
-  closedir(directory);
 }
 
 static std::vector<CustomShaderInfo> customShaderList() {
@@ -4237,21 +4238,20 @@ static bool validateCustomShaderSelection(const Store &settings,
     error="Select a custom shader in Settings -> Graphics";
     return false;
   }
-  std::vector<CustomShaderInfo> shaders=customShaderList();
-  for(const CustomShaderInfo &shader:shaders){
-    if(shader.relative!=selected) continue;
-    if(renderer=="vk"&&!shader.vulkanReady){
-      error="Custom shader Vulkan pack is missing";
-      return false;
-    }
-    if(renderer=="deko3d"&&!shader.dekoReady){
-      error="Custom shader Deko3D pack is missing";
-      return false;
-    }
-    return true;
+  CustomShaderInfo shader;
+  if(!parseCustomShaderInfo(std::string(SHADERS_DIR)+"/"+selected,selected,shader)){
+    error="Selected custom .dfx is missing or invalid";
+    return false;
   }
-  error="Selected custom .dfx is missing or invalid";
-  return false;
+  if(renderer=="vk"&&!shader.vulkanReady){
+    error="Custom shader Vulkan pack is missing";
+    return false;
+  }
+  if(renderer=="deko3d"&&!shader.dekoReady){
+    error="Custom shader Deko3D pack is missing";
+    return false;
+  }
+  return true;
 }
 
 static int choiceIdx(const Opt &o) {
@@ -4383,116 +4383,89 @@ static void drawSwatch(float x,float y,SDL_Color color){
 }
 static bool isColorOption(const Opt &o){ return o.key&&!strcmp(o.key,"Drastic/FirmwareColor"); }
 
-static const char *captureButton(SDL_GameController *pad) {
-  struct M { SDL_GameControllerButton b; const char *tok; };
-  static const M map[] = {
-    {SDL_CONTROLLER_BUTTON_B,"A"},{SDL_CONTROLLER_BUTTON_A,"B"},{SDL_CONTROLLER_BUTTON_Y,"X"},{SDL_CONTROLLER_BUTTON_X,"Y"}, // Nintendo labels
-    {SDL_CONTROLLER_BUTTON_LEFTSHOULDER,"L"},{SDL_CONTROLLER_BUTTON_RIGHTSHOULDER,"R"},
-    {SDL_CONTROLLER_BUTTON_LEFTSTICK,"StickL"},{SDL_CONTROLLER_BUTTON_RIGHTSTICK,"StickR"},
-    {SDL_CONTROLLER_BUTTON_START,"Plus"},{SDL_CONTROLLER_BUTTON_BACK,"Minus"},
-    {SDL_CONTROLLER_BUTTON_DPAD_UP,"Up"},{SDL_CONTROLLER_BUTTON_DPAD_DOWN,"Down"},
-    {SDL_CONTROLLER_BUTTON_DPAD_LEFT,"Left"},{SDL_CONTROLLER_BUTTON_DPAD_RIGHT,"Right"},
-  };
-  (void)pad;
-  Uint32 start = SDL_GetTicks();
-  const Uint32 acceptAfter=start+120;
-  // Ignore the button press that opened this screen without blocking the event
-  // pump; new input is accepted after the short release/debounce deadline.
-  SDL_Event e;
-  while (SDL_PollEvent(&e)) { /* flush */ }
-  for (;;) {
-    while (SDL_PollEvent(&e)) {
-      if (!SDL_TICKS_PASSED(SDL_GetTicks(),acceptAfter)) continue;
-      if (e.type == SDL_CONTROLLERBUTTONDOWN) {
-        for (auto &m : map) if (e.cbutton.button == m.b) return m.tok;
-      } else if (e.type == SDL_CONTROLLERAXISMOTION) { // ZL/ZR are analog triggers on Switch
-        if (e.caxis.axis == SDL_CONTROLLER_AXIS_TRIGGERLEFT  && e.caxis.value > 16000) return "ZL";
-        if (e.caxis.axis == SDL_CONTROLLER_AXIS_TRIGGERRIGHT && e.caxis.value > 16000) return "ZR";
-      } else if (e.type == SDL_QUIT) return "";
+struct ButtonName { SDL_GameControllerButton button; const char *name; };
+// (SDL uses Xbox button names)
+static constexpr ButtonName BUTTON_NAMES[] = {
+  {SDL_CONTROLLER_BUTTON_B,"A"},{SDL_CONTROLLER_BUTTON_A,"B"},
+  {SDL_CONTROLLER_BUTTON_Y,"X"},{SDL_CONTROLLER_BUTTON_X,"Y"},
+  {SDL_CONTROLLER_BUTTON_LEFTSHOULDER,"L"},{SDL_CONTROLLER_BUTTON_RIGHTSHOULDER,"R"},
+  {SDL_CONTROLLER_BUTTON_LEFTSTICK,"StickL"},{SDL_CONTROLLER_BUTTON_RIGHTSTICK,"StickR"},
+  {SDL_CONTROLLER_BUTTON_START,"Plus"},{SDL_CONTROLLER_BUTTON_BACK,"Minus"},
+  {SDL_CONTROLLER_BUTTON_DPAD_UP,"Up"},{SDL_CONTROLLER_BUTTON_DPAD_DOWN,"Down"},
+  {SDL_CONTROLLER_BUTTON_DPAD_LEFT,"Left"},{SDL_CONTROLLER_BUTTON_DPAD_RIGHT,"Right"},
+};
+
+// The button that is pressed within six seconds, or nothing.
+static const char *captureButton() {
+  const Uint32 start=SDL_GetTicks();
+  for(;;){
+    if(!beginUiFrame()) return "";
+    SDL_Event event;
+    while(pollUiEvent(event)){
+      if(SDL_GetTicks()-start<120) continue;   // (still the press that opened this)
+      if(event.type==SDL_CONTROLLERBUTTONDOWN){
+        for(const ButtonName &entry:BUTTON_NAMES) if(event.cbutton.button==entry.button) return entry.name;
+      } else if(event.type==SDL_CONTROLLERAXISMOTION&&event.caxis.value>16000){
+        if(event.caxis.axis==SDL_CONTROLLER_AXIS_TRIGGERLEFT) return "ZL";
+        if(event.caxis.axis==SDL_CONTROLLER_AXIS_TRIGGERRIGHT) return "ZR";
+      }
     }
-    int remain = 6 - (int)((SDL_GetTicks() - start) / 1000);
-    if (remain <= 0) return ""; // timed out -> cancel, keep current binding
+    const int remain=6-(int)((SDL_GetTicks()-start)/1000);
+    if(remain<=0) return "";
     g_page();
     const SDL_FRect box=ui::Popup(ui::PopupWidth(620),180);
     ui::Line({box.x+28,box.y+38,box.w-56,44},tr("Press a button to bind"),25,ui::INK,0,true,true);
-    char sub[64]; snprintf(sub,sizeof(sub),tr("%ds to cancel"), remain);
+    char sub[64]; snprintf(sub,sizeof(sub),tr("%ds to cancel"),remain);
     ui::Line({box.x+28,box.y+96,box.w-56,30},sub,20,ui::SOFT,0);
     presentUi();
-    const Uint32 now=SDL_GetTicks();
-    const Uint32 nextTick=std::min(start+6000,now+1000);
-    waitForNextUiFrame(false,nextTick);
+    waitForNextUiFrame(true,SDL_GetTicks()+16);
   }
 }
 
-static std::string captureButtonCombo(SDL_GameController *pad,const char *label) {
-  struct M { SDL_GameControllerButton button; const char *token; };
-  static const M buttons[] = {
-    {SDL_CONTROLLER_BUTTON_B,"A"},{SDL_CONTROLLER_BUTTON_A,"B"},
-    {SDL_CONTROLLER_BUTTON_Y,"X"},{SDL_CONTROLLER_BUTTON_X,"Y"},
-    {SDL_CONTROLLER_BUTTON_LEFTSHOULDER,"L"},{SDL_CONTROLLER_BUTTON_RIGHTSHOULDER,"R"},
-    {SDL_CONTROLLER_BUTTON_LEFTSTICK,"StickL"},{SDL_CONTROLLER_BUTTON_RIGHTSTICK,"StickR"},
-    {SDL_CONTROLLER_BUTTON_START,"Plus"},{SDL_CONTROLLER_BUTTON_BACK,"Minus"},
-    {SDL_CONTROLLER_BUTTON_DPAD_UP,"Up"},{SDL_CONTROLLER_BUTTON_DPAD_DOWN,"Down"},
-    {SDL_CONTROLLER_BUTTON_DPAD_LEFT,"Left"},{SDL_CONTROLLER_BUTTON_DPAD_RIGHT,"Right"},
-  };
-  if(!pad) return {};
-  constexpr unsigned triggerLeftBit=(unsigned)(sizeof(buttons)/sizeof(*buttons));
-  constexpr unsigned triggerRightBit=triggerLeftBit+1;
-  // Right stick, one direction at a time.
-  static const char *directions[]={"RS Up","RS Down","RS Left","RS Right"};
-  constexpr unsigned directionBit=triggerRightBit+1;
-  constexpr Uint32 directionMask=(Uint32)15<<directionBit;
-  auto heldMask=[&](){
+// The buttons that were held together, once all are released.
+static std::string captureButtonCombo(const char *label) {
+  const auto heldMask=[]{
     Uint32 mask=0;
-    SDL_GameControllerUpdate();
-    for(unsigned i=0;i<sizeof(buttons)/sizeof(*buttons);i++)
-      if(SDL_GameControllerGetButton(pad,buttons[i].button)) mask|=(Uint32)1u<<i;
-    if(SDL_GameControllerGetAxis(pad,SDL_CONTROLLER_AXIS_TRIGGERLEFT)>16000) mask|=(Uint32)1u<<triggerLeftBit;
-    if(SDL_GameControllerGetAxis(pad,SDL_CONTROLLER_AXIS_TRIGGERRIGHT)>16000) mask|=(Uint32)1u<<triggerRightBit;
-    const int x=SDL_GameControllerGetAxis(pad,SDL_CONTROLLER_AXIS_RIGHTX),y=SDL_GameControllerGetAxis(pad,SDL_CONTROLLER_AXIS_RIGHTY);
-    if(std::max(std::abs(x),std::abs(y))>20000)
-      mask|=(Uint32)1u<<(directionBit+(std::abs(x)>std::abs(y)?(x<0?2:3):(y<0?0:1)));
+    if(!g_pad) return mask;
+    for(size_t index=0;index<std::size(BUTTON_NAMES);index++)
+      if(SDL_GameControllerGetButton(g_pad,BUTTON_NAMES[index].button)) mask|=1u<<index;
+    if(SDL_GameControllerGetAxis(g_pad,SDL_CONTROLLER_AXIS_TRIGGERLEFT)>16000) mask|=1u<<std::size(BUTTON_NAMES);
+    if(SDL_GameControllerGetAxis(g_pad,SDL_CONTROLLER_AXIS_TRIGGERRIGHT)>16000) mask|=1u<<(std::size(BUTTON_NAMES)+1);
     return mask;
   };
-  auto maskText=[&](Uint32 mask){
+  const auto maskText=[](Uint32 mask){
     std::string value;
-    auto append=[&](const char *token){ if(!value.empty()) value+='+'; value+=token; };
-    for(unsigned i=0;i<sizeof(buttons)/sizeof(*buttons);i++) if(mask&((Uint32)1u<<i)) append(buttons[i].token);
-    if(mask&((Uint32)1u<<triggerLeftBit)) append("ZL");
-    if(mask&((Uint32)1u<<triggerRightBit)) append("ZR");
-    for(unsigned i=0;i<4;i++) if(mask&((Uint32)1u<<(directionBit+i))) append(directions[i]);
+    for(size_t index=0;index<std::size(BUTTON_NAMES)+2;index++) if(mask&(1u<<index)){
+      if(!value.empty()) value+='+';
+      value+=index<std::size(BUTTON_NAMES)?BUTTON_NAMES[index].name:index==std::size(BUTTON_NAMES)?"ZL":"ZR";
+    }
     return value;
   };
 
   const Uint32 start=SDL_GetTicks();
-  bool armed=false,started=false;
+  bool armed=false;
   Uint32 captured=0;
-  SDL_Event event;
   for(;;){
-    while(SDL_PollEvent(&event)) if(event.type==SDL_QUIT) return {};
+    if(!beginUiFrame()) return {};
+    SDL_Event event;
+    while(pollUiEvent(event));   // (none of these presses is for the page)
     const Uint32 held=heldMask();
-    if(!armed){
-      if(!held) armed=true;
-    } else if(held){
-      started=true;
-      captured|=captured&directionMask?held&~directionMask:held;
-    } else if(started){
-      return maskText(captured);
-    }
+    if(!armed) armed=!held;
+    else if(held) captured|=held;
+    else if(captured) return maskText(captured);
 
-    int remain=10-(int)((SDL_GetTicks()-start)/1000);
+    const int remain=10-(int)((SDL_GetTicks()-start)/1000);
     if(remain<=0) return {};
     g_page();
     const SDL_FRect box=ui::Popup(ui::PopupWidth(760),250);
-    ui::Line({box.x+28,box.y+24,box.w-56,44},tr(label),25,ui::INK,0,true,true);
+    ui::Line({box.x+28,box.y+24,box.w-56,44},tr(label&&*label?label:"button"),25,ui::INK,0,true,true);
     ui::Line({box.x+28,box.y+78,box.w-56,32},tr(armed?"Hold every button, then release them":"Release the button used to open this screen"),20,ui::SOFT,0,true);
-    const std::string current=maskText(captured?captured:held);
+    const std::string current=maskText(captured);
     ui::Line({box.x+28,box.y+126,box.w-56,40},current.empty()?uiText("Waiting..."):current,25,current.empty()?ui::DISABLED:ui::BLUE,0,true);
     char sub[64]; snprintf(sub,sizeof(sub),tr("%ds to cancel"),remain);
     ui::Line({box.x+28,box.y+192,box.w-56,28},sub,18,ui::SOFT,0);
     presentUi();
-    const Uint32 now=SDL_GetTicks();
-    waitForNextUiFrame(false,std::min(start+10000,now+1000));
+    waitForNextUiFrame(true,SDL_GetTicks()+16);
   }
 }
 
@@ -5222,7 +5195,7 @@ static void runSettings(int scr, SDL_GameController *pad, const char *ctx) {
           if(promptText(tr(o.label), iniGet(o.key,o.def), buf, sizeof(buf))) iniSet(o.key,buf);
         }
         else if(o.type==OT_HOTKEY){
-          const std::string combo=captureButtonCombo(pad,o.label);
+          const std::string combo=captureButtonCombo(o.label);
           if(!combo.empty()){
             if(const Opt *conflict=findHotkeyConflict(o,combo))
               modalMessage(tr("Hotkey already assigned"),
@@ -5231,7 +5204,7 @@ static void runSettings(int scr, SDL_GameController *pad, const char *ctx) {
           }
         }
         else if(S.binds && o.type==OT_CHOICE && o.ch==C_btn){
-          const char *tok=captureButton(pad);
+          const char *tok=captureButton();
           if(tok&&*tok) iniSet(o.key,tok);
         }
         else { optActivate(o,list.RowRect(sel)); rebuildVisible(); if(sel>=S.n) sel=std::max(0,S.n-1); }
@@ -6813,48 +6786,58 @@ static long long setupFileBytes(const char *path) {
   return stat(path,&st)==0&&S_ISREG(st.st_mode)?(long long)st.st_size:0;
 }
 
-static bool extractFromRomfs(const char *src, const char *dst, bool force=false) {
+static bool sameContent(const std::string &first,const std::string &second) {
+  struct stat firstInfo{},secondInfo{};
+  if(stat(second.c_str(),&secondInfo)!=0||stat(first.c_str(),&firstInfo)!=0||firstInfo.st_size!=secondInfo.st_size) return false;
+  const auto read=[](const std::string &path,std::vector<char> &data){
+    const int file=open(path.c_str(),O_RDONLY);
+    if(file<0) return false;
+    const bool ok=::read(file,data.data(),data.size())==(ssize_t)data.size();
+    close(file);
+    return ok;
+  };
+  std::vector<char> one((size_t)firstInfo.st_size),two(one.size());
+  return read(first,one)&&read(second,two)&&one==two;
+}
+
+static bool extractFromRomfs(const char *src,const char *dst) {
   struct stat ss{},ds{};
   if(stat(src,&ss)!=0||!S_ISREG(ss.st_mode)||!recoverAtomicFile(dst)) return false;
-  if (!force && stat(dst,&ds)==0 && ds.st_size==ss.st_size) return true;
-  std::string tmp = std::string(dst) + ".tmp";
-  FILE *in=fopen(src,"rb"), *out=fopen(tmp.c_str(),"wb");
-  if(!in||!out){ if(in)fclose(in); if(out)fclose(out); return false; }
-  static char buf[1<<16]; size_t n; bool ok=true;
-  while((n=fread(buf,1,sizeof(buf),in))>0){
-    if(fwrite(buf,1,n,out)!=n){ ok=false; break; }
-    setupTick((long long)n);
+  const std::string tmp=std::string(dst)+".tmp";
+  FILE *in=fopen(src,"rb"),*out=fopen(tmp.c_str(),"wb");
+  if(!in||!out){ if(in) fclose(in); if(out) fclose(out); return false; }
+  std::vector<char> buffer(1024*1024);
+  bool ok=true;
+  while(const size_t count=fread(buffer.data(),1,buffer.size(),in)){
+    if(fwrite(buffer.data(),1,count,out)!=count){ ok=false; break; }
+    setupTick((long long)count);
     if(g_setupAborted){ ok=false; break; }
   }
   if(ferror(in)) ok=false;
   if(fflush(out)!=0||fsync(fileno(out))!=0) ok=false;
-  if(fclose(in)!=0) ok=false;
+  fclose(in);
   if(fclose(out)!=0) ok=false;
-  if(!ok){ remove(tmp.c_str()); return false; }
-  struct stat temporary{};
-  if(stat(tmp.c_str(),&temporary)!=0||temporary.st_size!=ss.st_size||!replaceAtomic(dst,tmp)){
-    remove(tmp.c_str());
-    return false;
-  }
-  return stat(dst,&ds)==0 && ds.st_size==ss.st_size;
+  if(ok&&stat(tmp.c_str(),&ds)==0&&ds.st_size==ss.st_size&&replaceAtomic(dst,tmp)) return true;
+  remove(tmp.c_str());
+  return false;
 }
 
-static bool extractTree(const std::string &src, const std::string &dst, bool force) {
+// replace: also the files that are there already. Else these are the user's.
+static bool extractTree(const std::string &src, const std::string &dst, bool replace) {
   mkdir(dst.c_str(), 0777);
-  DIR *d = opendir(src.c_str());
-  if (!d) return false;
+  std::vector<FolderEntry> entries,present;
+  if (!ListFolder(src, entries)) return false;
+  ListFolder(dst, present);
+  std::unordered_set<std::string> names;
+  for (const FolderEntry &entry : present) names.insert(foldedKey(entry.name));
   bool ok = true;
-  struct dirent *e;
-  while ((e = readdir(d))) {
-    if (e->d_name[0] == '.') continue;
-    std::string s = src + "/" + e->d_name, t = dst + "/" + e->d_name;
-    struct stat st;
-    if (stat(s.c_str(), &st) == 0 && S_ISDIR(st.st_mode))
-      ok = extractTree(s, t, force) && ok;
-    else
-      ok = extractFromRomfs(s.c_str(), t.c_str(), force) && ok;
+  for (const FolderEntry &entry : entries) {
+    if (entry.name[0] == '.') continue;
+    const std::string from = src + "/" + entry.name, to = dst + "/" + entry.name;
+    if (entry.folder) ok = extractTree(from, to, replace) && ok;
+    else if (!names.count(foldedKey(entry.name)) || (replace && !sameContent(from, to)))
+      ok = extractFromRomfs(from.c_str(), to.c_str()) && ok;
   }
-  closedir(d);
   return ok;
 }
 
@@ -6862,48 +6845,6 @@ static const char *BUILD_STAMP = __DATE__ " " __TIME__;
 static const char *RES_MARKER = "sdmc:/switch/drastic/system/.drastic_build";
 static const char *BUNDLED_SHADER_MARKER =
     "sdmc:/switch/drastic/shaders/Bundled/.drasticds_nx_build";
-
-static bool bundledShadersPresent() {
-  static const char *manifests[] = {
-    "lcd1x+natural_vision.dfx",
-    "lcd1x+nds_color+natural_vision.dfx",
-    "lcd1x+nds_color.dfx",
-    "lcd1x.dfx",
-    "natural_vision.dfx",
-    "nds_color.dfx",
-    "sharp_bilinear+natural_vision.dfx",
-    "sharp_bilinear+nds_color+natural_vision.dfx",
-    "sharp_bilinear+nds_color.dfx",
-    "sharp_bilinear.dfx",
-    "zfast_lcd+dsi_color.dfx",
-    "zfast_lcd+dslite_color+natural_vision.dfx",
-    "zfast_lcd+dslite_color.dfx",
-    "zfast_lcd+natural_vision.dfx",
-    "zfast_lcd+nds_color+natural_vision.dfx",
-    "zfast_lcd+nds_color.dfx",
-    "zfast_lcd.dfx",
-    "xbr-sabr/4XBR_v1.1_Low configuration.dfx",
-    "xbr-sabr/SABR_v3.0.dfx",
-  };
-  const std::string root=BUNDLED_SHADERS_DIR;
-  if(!regularFileExists(root+"/README.md")||
-     !regularFileExists(root+"/NOTICE.md")||
-     !regularFileExists(root+"/COPYING")) return false;
-  for(const char *manifest:manifests){
-    const std::string dfx=root+"/"+manifest;
-    std::string dsd=dfx.substr(0,dfx.size()-4)+".dsd";
-    const std::string pack=dfx+".nxvk";
-    if(!regularFileExists(dfx)||!regularFileExists(dsd)||
-       !regularFileExists(pack+"/pack.info")||
-       !regularFileExists(pack+"/pass0.vert.spv")||
-       !regularFileExists(pack+"/pass0.frag.spv")) return false;
-    const std::string native=dfx+".nxdk";
-    if(!regularFileExists(native+"/pack.info")||
-       !regularFileExists(native+"/pass0.vert.dksh")||
-       !regularFileExists(native+"/pass0.frag.dksh")) return false;
-  }
-  return true;
-}
 
 static bool ensureBundledShaders() {
   char current[64]={0};
@@ -6913,10 +6854,9 @@ static bool ensureBundledShaders() {
     fclose(file);
   }
   const std::string marker=std::string("1 ")+BUILD_STAMP;
-  if(trim(current)==marker&&bundledShadersPresent()) return true;
-  toast(tr("Installing bundled custom shaders (one-time)..."));
-  const bool ok=extractTree("romfs:/shaders",BUNDLED_SHADERS_DIR,true)&&
-                bundledShadersPresent();
+  if(trim(current)==marker) return true;
+  bootStatus("Installing bundled custom shaders (one-time)...");
+  const bool ok=extractTree("romfs:/shaders",BUNDLED_SHADERS_DIR,true);
   if(ok) writeAtomicText(BUNDLED_SHADER_MARKER,marker+"\n");
   return ok;
 }
@@ -6931,12 +6871,12 @@ static bool ensureResources() {
   mkdir(SYSTEM_DIR, 0777);
   const std::string system=SYSTEM_DIR;
   bool ok=extractFromRomfs("romfs:/res/game_database.xml",
-                           (system+"/game_database.xml").c_str(),true);
+                           (system+"/game_database.xml").c_str());
   const std::string cheatDatabase=system+"/usrcheat.dat";
   if(!regularFileExists(cheatDatabase)||
      supersededBundledCheatDatabase(cheatDatabase))
     ok=extractFromRomfs("romfs:/res/usrcheat.dat",
-                        cheatDatabase.c_str(),true)&&ok;
+                        cheatDatabase.c_str())&&ok;
   ok=bundledResourcesPresent()&&ok;
   if(ok) writeAtomicText(RES_MARKER,marker+"\n");
   return ok;
@@ -6948,7 +6888,7 @@ static bool ensureBundledFile(const char *src,const char *dst,const std::string 
   if (f) { if (!fgets(cur, sizeof(cur), f)) cur[0] = 0; fclose(f); }
   struct stat st;
   if(trim(cur)==BUILD_STAMP&&stat(dst,&st)==0&&S_ISREG(st.st_mode)) return true;
-  if(!extractFromRomfs(src,dst,true)) return false;
+  if(!extractFromRomfs(src,dst)) return false;
   writeAtomicText(marker,std::string(BUILD_STAMP)+"\n");
   return true;
 }
@@ -6979,7 +6919,7 @@ static bool sameNroBuild(const char *first,const char *second) {
 
 static bool ensureEmu(const char *src,const char *dst) {
   if(sameNroBuild(src,dst)) return true;
-  return extractFromRomfs(src,dst,true)&&sameNroBuild(src,dst);
+  return extractFromRomfs(src,dst)&&sameNroBuild(src,dst);
 }
 
 static std::string libraryTabLabel(int tab){
