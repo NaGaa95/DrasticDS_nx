@@ -278,14 +278,16 @@ pacman -S devkitA64 switch-tools libnx deko3d uam switch-sdl2 switch-sdl2_ttf \
 ```text
 DrasticDS/
   com.dsemu.drastic_r2.6.0.4a-109_minAPI14(arm64-v8a)(nodpi)_drasticds.com/
-  mesa-switch-unified-sdk/
+  mesa-nx/dist/mesa-*-switch-unified-horizon-sdk.zip
   DrasticDS_nx/
 ```
 
 ```sh
-JOBS=16 DRASTIC_APK_DIR=/path/to/extracted-apk \
-  MESA_SDK_DIR=/path/to/mesa-switch-unified-sdk bash ./build_all.sh
+JOBS=16 DRASTIC_APK_DIR=/path/to/extracted-apk bash ./build_all.sh
 ```
+
+The newest Mesa SDK zip is used. `MESA_SDK_ZIP` names another one, `MESA_SDK_DIR`
+an SDK that is already extracted.
 
 ### Credits
 

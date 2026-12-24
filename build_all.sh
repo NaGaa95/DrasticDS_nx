@@ -12,13 +12,24 @@ JOBS=${JOBS:-$(getconf _NPROCESSORS_ONLN 2>/dev/null || echo 4)}
 APP="$(cd "$(dirname "$0")" && pwd)"
 ROOT="$(dirname "$APP")"
 APK_DIR=${DRASTIC_APK_DIR:-"$ROOT/com.dsemu.drastic_r2.6.0.4a-109_minAPI14(arm64-v8a)(nodpi)_drasticds.com"}
-MESA_SDK=${MESA_SDK_DIR:-"$ROOT/mesa-switch-unified-sdk"}
-# Accept either the installed Switch prefix itself or the root produced by
-# extracting mesa-*-switch-unified-horizon-sdk.zip.
+BUILD_CACHE=${DRASTIC_BUILD_CACHE_DIR:-"$APP/.drasticds-nx-cache"}
+# mesa-nx's newest SDK, unless MESA_SDK_DIR names an extracted one
+MESA_SDK=${MESA_SDK_DIR:-"$BUILD_CACHE/mesa-sdk"}
+if [[ -z "${MESA_SDK_DIR:-}" ]]; then
+  MESA_SDK_ZIP=${MESA_SDK_ZIP:-$(printf '%s\n' "$ROOT"/mesa-nx/dist/mesa-*-switch-unified-horizon-sdk.zip | sort -V | tail -n 1)}
+  MESA_SDK_ZIP=$(realpath -e "$MESA_SDK_ZIP")
+  MESA_SDK_SHA256=$(sha256sum < "$MESA_SDK_ZIP")
+  if [[ "$(cat "$MESA_SDK/.sha256" 2>/dev/null)" != "$MESA_SDK_SHA256" ]]; then
+    rm -rf "$MESA_SDK"
+    mkdir -p "$MESA_SDK"
+    (cd "$MESA_SDK" && cmake -E tar xf "$MESA_SDK_ZIP" --touch)
+    echo "$MESA_SDK_SHA256" > "$MESA_SDK/.sha256"
+  fi
+fi
+# The installed Switch prefix itself, or an extracted zip.
 if [[ -d "$MESA_SDK/opt/devkitpro/portlibs/switch" ]]; then
   MESA_SDK="$MESA_SDK/opt/devkitpro/portlibs/switch"
 fi
-BUILD_CACHE=${DRASTIC_BUILD_CACHE_DIR:-"$APP/.drasticds-nx-cache"}
 CORE="$APK_DIR/lib/arm64-v8a/libdrastic_arm64.so"
 ASSETS="$APK_DIR/assets"
 VULKAN_HEADERS="$MESA_SDK/include/vulkan"
