@@ -7216,29 +7216,19 @@ static void cleanupLauncher() {
   g_romfsReady=false;
 }
 
+// (SDL has no message boxes on the Switch.)
 static int startupFailure(const char *message) {
-  if(g_sdlReady) SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR,"Drastic DS Launcher",message,g_win);
   cleanupLauncher();
-  /* A handled startup error is not a process crash. Returning zero prevents
-     hbloader from turning it into a generic Atmosphere user-break report. */
-  return 0;
-}
-
-static int earlyStartupFailure(const char *message, Result result) {
   consoleInit(nullptr);
-  printf("DrasticDS_nx - early startup failure\n\n%s\n\n", message);
-  printf("Result: 0x%08X (module %u, description %u)\n\n",
-         result, R_MODULE(result), R_DESCRIPTION(result));
-  printf("Press A to exit.");
+  printf("Drastic DS could not start.\n\n%s\n\nPress A to exit.",message);
   consoleUpdate(nullptr);
-
-  PadState failurePad;
-  padConfigureInput(1, HidNpadStyleSet_NpadStandard);
-  padInitializeDefault(&failurePad);
-  while(appletMainLoop()) {
-    padUpdate(&failurePad);
-    if(padGetButtonsDown(&failurePad)&HidNpadButton_A) break;
-    svcSleepThread(16000000ULL);
+  PadState pad;
+  padConfigureInput(1,HidNpadStyleSet_NpadStandard);
+  padInitializeDefault(&pad);
+  while(appletMainLoop()){
+    padUpdate(&pad);
+    if(padGetButtonsDown(&pad)&HidNpadButton_A) break;
+    svcSleepThread(16'000'000);
   }
   consoleExit(nullptr);
   return 0;
@@ -7297,21 +7287,27 @@ static void runAppletInstaller(){
   }
 }
 
+// Closed from the HOME Menu, a program ends where it is, with settings that aren't saved yet. With the lock, appletMainLoop()
+// says so and the console waits for main() to return.
+struct ExitLock {
+  ExitLock(){ appletLockExit(); }
+  ~ExitLock(){ appletUnlockExit(); }
+};
+
 int main(int argc, char **argv){
+  const ExitLock exitLock;
   extern std::string g_forwarderSelfPath;
   if(argc>=1&&argv[0]&&argv[0][0]) g_forwarderSelfPath=argv[0];
   g_launcherNroPath=launcherNroPath();
   std::string updateRecoveryError;
   const bool updateRecoveryOk=g_launcherNroPath.empty()||
       LauncherUpdate_RecoverInstallation(g_launcherNroPath,updateRecoveryError);
-  const Result romfsResult=romfsInit();
-  if(R_FAILED(romfsResult))
-    return earlyStartupFailure("Could not mount the embedded launcher RomFS.",romfsResult);
+  if(R_FAILED(romfsInit())) return startupFailure("Its files could not be read.");
   g_romfsReady=true;
   updateAutoFirmwareLanguageLabel();
   SDL_SetHint(SDL_HINT_JOYSTICK_ALLOW_BACKGROUND_EVENTS,"1");
   SDL_SetHint(SDL_HINT_RENDER_SCALE_QUALITY,"linear");
-  if(SDL_Init(SDL_INIT_VIDEO|SDL_INIT_GAMECONTROLLER|SDL_INIT_AUDIO)!=0) return startupFailure("SDL initialization failed.");
+  if(SDL_Init(SDL_INIT_VIDEO|SDL_INIT_GAMECONTROLLER)!=0) return startupFailure("SDL initialization failed.");
   g_sdlReady=true;
   LauncherUpdate_SetWakeCallback([](void*){wakeUi();},nullptr);
   uiAudioInit();
@@ -7615,6 +7611,7 @@ int main(int argc, char **argv){
     else { clearUiBackground(); fillRect(0,0,SW,SH,{6,11,21,110}); }
   });
 
+libraryLoop:
   while(running&&beginUiFrame()){
     if(g_libraryScan){
       std::string selectedKey;
@@ -7800,6 +7797,7 @@ int main(int argc, char **argv){
     drawStatus(tr("Closing Drastic DS..."),tr("Finishing background operations safely."));
     presentUi();
   }
+  const bool interrupted=g_libraryScan||!pendingMountedSources.empty();
   storageInitCancel=true;stopGameScan();
   if(storageInitWorker.joinable())storageInitWorker.join();
   SwitchStorage::SetUsbStatusCallback(nullptr,nullptr);
@@ -7889,24 +7887,12 @@ int main(int argc, char **argv){
     storeRemove(effective,"Wrapper/CpuBoost");
     const std::string launcherPath=launcherNroPath();
     if(!launcherPath.empty()) storeSet(effective,"Wrapper/LauncherPath",launcherPath.c_str());
-    const bool lsfgRequested=!strcmp(
-        storeGet(effective,"Wrapper/LSFGEnabled","false"),"true");
-    const char *lsfgWarning=nullptr;
-    if(lsfgRequested&&renderer!="vk"&&renderer!="deko3d"){
-      // LSFG requires a native compute backend. Keep the user's saved
-      // preference intact for supported backends, but disable it in the merged
-      // launch profile when native OpenGL or Zink is selected.
-      storeSet(effective,"Wrapper/LSFGEnabled","false");
-    } else if(lsfgRequested&&!lsfgDllInstalled()){
-      storeSet(effective,"Wrapper/LSFGEnabled","false");
-      lsfgWarning="LSFG disabled: Lossless.dll is missing";
-    }
+    // (frame generation is only in the Vulkan and Deko3D renderers)
+    if(renderer!="vk"&&renderer!="deko3d") storeSet(effective,"Wrapper/LSFGEnabled","false");
     bool configSaved=storeSave(effective,EMU_INI);
     willChain=haveCore&&haveEmulator&&haveResources&&haveSystemFiles&&
               configSaved&&shaderReady&&backgroundReady;
-    if(willChain&&lsfgWarning){
-      modalMessage(tr("Launch warning"),{tr(lsfgWarning)});
-    } else if(!willChain){
+    if(!willChain){
       std::string failure;
       if(!shaderReady) failure=shaderError;
       else if(!backgroundReady) failure=backgroundError;
@@ -7916,6 +7902,13 @@ int main(int argc, char **argv){
       else failure="Could not write the launch configuration";
       modalMessage(tr("Launch failed"),{uiText(failure.c_str())});
     }
+  } else if(launch) modalMessageStatic("Launch failed",{"This loader cannot start another program: open Drastic DS from the Homebrew Menu."});
+  if(launch&&!willChain&&!forwarderRequested){
+    launch=false;
+    running=true;
+    SwitchStorage::SetUsbStatusCallback(usbStatusWake,nullptr);
+    if(interrupted) startGameScan(gamePaths,true);
+    goto libraryLoop;
   }
 
   cleanupLauncher();
