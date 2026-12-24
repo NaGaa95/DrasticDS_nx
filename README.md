@@ -279,6 +279,7 @@ pacman -S devkitA64 switch-tools libnx deko3d uam switch-sdl2 switch-sdl2_ttf \
 DrasticDS/
   com.dsemu.drastic_r2.6.0.4a-109_minAPI14(arm64-v8a)(nodpi)_drasticds.com/
   mesa-nx/dist/mesa-*-switch-unified-horizon-sdk.zip
+  mesa-nx/dist/deko3d-*-switch-horizon-sdk.zip
   DrasticDS_nx/
 ```
 
@@ -287,7 +288,8 @@ JOBS=16 DRASTIC_APK_DIR=/path/to/extracted-apk bash ./build_all.sh
 ```
 
 The newest Mesa SDK zip is used. `MESA_SDK_ZIP` names another one, `MESA_SDK_DIR`
-an SDK that is already extracted.
+an SDK that is already extracted. The newest deko3d SDK zip is installed over
+devkitPro's deko3d.
 
 ### Credits
 
