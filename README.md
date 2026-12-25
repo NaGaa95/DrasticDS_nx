@@ -16,9 +16,22 @@ for native Deko3D, Vulkan/NVK, OpenGL/NVC0 and OpenGL-on-NVK through Zink, 56
 ready-to-use custom shaders, and an SDL cover-art launcher.
 Nintendo DS BIOS and firmware are never packed into the NRO.
 
+### Nintendo Switch and Switch 2
+
+Each release carries both builds: `DrasticDS.nro` for the Switch and
+`DrasticDS-NX2.nro` for the Switch 2 (kaiHEN). Each build updates itself from
+later releases and only installs the file made for its own console. Both can
+share one SD card with the same games, saves and settings.
+
+On the Switch 2, DraStic renders with Drako3D, Vulkan or OpenGL, runs at 120 Hz
+in handheld mode, and outputs up to 4K at 60 Hz when docked, or 1440p at 120 Hz
+with frame generation. USB drives and HOME-menu shortcuts are only available on
+the Switch.
+
 ### How to install
 
-1. Copy `DrasticDS.nro` into `/switch/` on your SD card.
+1. Copy `DrasticDS.nro`, or `DrasticDS-NX2.nro` on a Switch 2, into `/switch/`
+   on your SD card.
 2. Copy your own Nintendo DS system dumps into `/switch/drastic/system/`:
    * `nds_bios_arm7.bin` — 16 KiB ARM7 BIOS.
    * `nds_bios_arm9.bin` — 4 KiB ARM9 BIOS.
@@ -262,7 +275,8 @@ The command validates the OpenGL program and creates
 `My Shader.dfx.nxvk/` and `My Shader.dfx.nxdk/` beside the manifest. Copy them with the
 `.dfx`, `.dsd`, include, and `.raw` files while preserving relative paths. A
 whole shader directory can be passed instead of one file to compile every
-`.dfx` recursively. The launcher marks missing packs for the selected backend and blocks that
+`.dfx` recursively. For the Switch 2, add `--switch2` and take the `uam2` of
+ounce-devkit: that makes `My Shader.dfx.nxdk2/`. The launcher marks missing packs for the selected backend and blocks that
 invalid launch instead of silently substituting another filter or renderer.
 
 ### How to build
@@ -288,6 +302,11 @@ DrasticDS/
 ```sh
 JOBS=16 DRASTIC_APK_DIR=/path/to/extracted-apk bash ./build_all.sh
 ```
+
+`build_all.sh switch2` builds `DrasticDS-NX2.nro`. It needs
+[ounce-devkit](https://github.com/ouncebrew/ounce-devkit), and
+`mesa-*-switch2-horizon-sdk.zip` and `drako3d-*-switch2-horizon-sdk.zip` in
+`mesa-nx/dist`.
 
 The newest Mesa SDK zip is used. `MESA_SDK_ZIP` names another one, `MESA_SDK_DIR`
 an SDK that is already extracted. The newest deko3d SDK zip is installed over

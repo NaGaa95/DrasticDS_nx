@@ -1,6 +1,8 @@
 /build/
+/build-switch2/
 /.drasticds-nx-cache/
 /launcher/build/
+/launcher/build-switch2/
 /launcher/dependencies/build/
 /launcher/romfs/fwd/
 *.nro
