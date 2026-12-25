@@ -59,7 +59,8 @@ endif()
 set(_drastic_libusbhsfs_patches
   "${CMAKE_CURRENT_SOURCE_DIR}/libusbhsfs/0001-add-uasp-transport-hooks.patch"
   "${CMAKE_CURRENT_SOURCE_DIR}/libusbhsfs/0002-fallback-to-bot-interface.patch"
-  "${CMAKE_CURRENT_SOURCE_DIR}/libusbhsfs/0003-cleanup-after-uasp-reset.patch")
+  "${CMAKE_CURRENT_SOURCE_DIR}/libusbhsfs/0003-cleanup-after-uasp-reset.patch"
+  "${CMAKE_CURRENT_SOURCE_DIR}/libusbhsfs/0004-limit-wait-for-exit-event.patch")
 foreach(_drastic_libusbhsfs_patch IN LISTS _drastic_libusbhsfs_patches)
   execute_process(
     COMMAND "${GIT_EXECUTABLE}" -c "safe.directory=${libusbhsfs_SOURCE_DIR}"
