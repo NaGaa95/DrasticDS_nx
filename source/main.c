@@ -19,6 +19,7 @@
 #include "drastic_cheevos.h"
 #include "drastic_compat.h"
 #include "drastic_config.h"
+#include "drastic_deko_renderer.h"
 #include "drastic_frame.h"
 #include "drastic_game_fixes.h"
 #include "drastic_gpu3d.h"
@@ -313,14 +314,18 @@ static void check_jit_services(void) {
                 "Launch hbmenu over an installed game, then start Drastic.");
 }
 
+/* Returns whether the console was docked or taken out of the dock. */
+static bool update_panel_size(void) {
+  const bool docked = appletGetOperationMode() == AppletOperationMode_Console;
+  const int width = docked ? 1920 : 1280;
+  if (panel_width == width) return false;
+  panel_width = screen_width = width;
+  panel_height = screen_height = docked ? 1080 : 720;
+  return true;
+}
+
 static void select_panel_size(void) {
-  if (appletGetOperationMode() == AppletOperationMode_Console) {
-    panel_width = screen_width = 1920;
-    panel_height = screen_height = 1080;
-  } else {
-    panel_width = screen_width = 1280;
-    panel_height = screen_height = 720;
-  }
+  update_panel_size();
 
   /* libnx creates the default NWindow at 1280x720 even in console mode.
    * Configure it before EGL/Vulkan registers any buffers; changing only the
@@ -682,8 +687,6 @@ static void configure_input_sampler(DrasticInputSamplerConfig *config,
   config->hotkeys[DRASTIC_INPUT_HOTKEY_QUIT] = controls->hotkeys.quit;
   config->analog_touch_button = controls->analog_touch_button;
   config->stylus_speed = controls->stylus_speed;
-  config->panel_width = panel_width;
-  config->panel_height = panel_height;
 }
 
 static int process_input(DrasticRuntimeConfig *config,
@@ -1127,6 +1130,10 @@ int main(void) {
       drastic_cheevos_idle();
       svcSleepThread(16 * 1000 * 1000LL);
       continue;
+    }
+    if (drastic_renderer_is_deko3d() && update_panel_size()) {
+      drastic_deko_renderer_resize();
+      drastic_config_calculate_layout(&runtime, panel_width, panel_height);
     }
     if (lifecycle.resumed) {
       lifecycle.resumed = 0;

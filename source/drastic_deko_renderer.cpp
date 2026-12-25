@@ -674,6 +674,24 @@ void lsfg_destroy_session() {
     g_lsfg.reset();
   }
 }
+bool create_display() {
+  const DkImage *images[kMaxImages];
+  for (unsigned i = 0; i < g_image_count; i++) {
+    if (!create_image(g_present[i], panel_width, panel_height, DkImageFormat_RGBA8_Unorm,
+          DkImageFlags_UsageRender | DkImageFlags_UsagePresent |
+          DkImageFlags_Usage2DEngine | DkImageFlags_UsageLoadStore)) return false;
+    images[i] = &g_present[i].image;
+  }
+  DkSwapchainMaker sm;
+  dkSwapchainMakerDefaults(&sm, g_device, nwindowGetDefault(), images, g_image_count);
+  /* A partial native window setup must never fall back to consoleInit. */
+  fatal_error_set_graphics_active(1);
+  g_swapchain = dkSwapchainCreate(&sm);
+  if (!g_swapchain) return fail("Could not create a native swapchain");
+  dkSwapchainSetSwapInterval(g_swapchain, 1);
+  dkSwapchainSetCrop(g_swapchain, 0, 0, panel_width, panel_height);
+  return true;
+}
 
 } // namespace
 
@@ -722,20 +740,7 @@ extern "C" bool drastic_deko_renderer_init(const DrasticRuntimeConfig *config) {
       dkSamplerDescriptorInitialize(&samplers[i], &sampler);
     }
   }
-  const DkImage *images[kMaxImages];
-  for (unsigned i = 0; i < g_image_count; i++) {
-    if (!create_image(g_present[i], panel_width, panel_height, DkImageFormat_RGBA8_Unorm,
-          DkImageFlags_UsageRender | DkImageFlags_UsagePresent |
-          DkImageFlags_Usage2DEngine | DkImageFlags_UsageLoadStore)) return false;
-    images[i] = &g_present[i].image;
-  }
-  DkSwapchainMaker sm;
-  dkSwapchainMakerDefaults(&sm, g_device, nwindowGetDefault(), images, g_image_count);
-  /* A partial native window setup must never fall back to consoleInit. */
-  fatal_error_set_graphics_active(1);
-  g_swapchain = dkSwapchainCreate(&sm);
-  if (!g_swapchain) return fail("Could not create a native swapchain");
-  dkSwapchainSetSwapInterval(g_swapchain, 1);
+  if (!create_display()) return false;
   for (unsigned i = 0; i <= kPresenter; i++) {
     const auto &p = deko_programs[i];
     if (!load_program(g_programs[i], p.vertex, p.vertex_size, p.fragment, p.fragment_size)) return false;
@@ -1091,6 +1096,16 @@ extern "C" bool drastic_deko_renderer_set_custom_shader(const char *path,
   g_filter_valid[0] = g_filter_valid[1] = false;
   g_error[0] = 0;
   return true;
+}
+/* Called between two frames when the size of the panel has changed. */
+extern "C" void drastic_deko_renderer_resize() {
+  idle();
+  g_lsfg.reset(); /* made again for the new size */
+  dkSwapchainDestroy(g_swapchain);
+  g_swapchain = nullptr;
+  for (auto &t : g_present) t.destroy();
+  if (!create_display()) g_failed = true;
+  require_healthy_renderer();
 }
 extern "C" void drastic_deko_renderer_suspend() {
   idle();

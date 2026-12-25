@@ -12,6 +12,7 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "config.h"
 #include "drastic_rotation.h"
 #include "pthr.h"
 
@@ -27,6 +28,8 @@ typedef struct {
   int mouse_stylus;
   int motion_stylus_sensitivity;
   int rotation;
+  int panel_width;
+  int panel_height;
   int screen_count;
   DrasticScreenRect screens[3];
 } InputRuntime;
@@ -440,10 +443,8 @@ static void *input_thread_main(void *opaque) {
         runtime.mouse_stylus && hidGetMouseStates(&mouse, 1) > 0 &&
         (mouse.attributes & HidMouseAttribute_IsConnected);
     if (mouse_connected) {
-      const float panel_x = (float)mouse.x *
-                            sampler->config.panel_width / 1280.0f;
-      const float panel_y = (float)mouse.y *
-                            sampler->config.panel_height / 720.0f;
+      const float panel_x = (float)mouse.x * runtime.panel_width / 1280.0f;
+      const float panel_y = (float)mouse.y * runtime.panel_height / 720.0f;
       if (drastic_config_map_touch_rects(
               runtime.screens, runtime.screen_count, runtime.rotation,
               panel_x, panel_y, &mouse_x, &mouse_y)) {
@@ -456,10 +457,8 @@ static void *input_thread_main(void *opaque) {
     HidTouchScreenState touch = {0};
     if (hidGetTouchScreenStates(&touch, 1) && touch.count > 0) {
       int x = 0, y = 0;
-      const float panel_x = (float)touch.touches[0].x *
-                            sampler->config.panel_width / 1280.0f;
-      const float panel_y = (float)touch.touches[0].y *
-                            sampler->config.panel_height / 720.0f;
+      const float panel_x = (float)touch.touches[0].x * runtime.panel_width / 1280.0f;
+      const float panel_y = (float)touch.touches[0].y * runtime.panel_height / 720.0f;
       if (drastic_config_map_touch_rects(
               runtime.screens, runtime.screen_count, runtime.rotation,
               panel_x, panel_y, &x, &y)) {
@@ -534,8 +533,7 @@ static void *input_thread_main(void *opaque) {
 DrasticInputSampler *drastic_input_sampler_create(
     const DrasticInputSamplerConfig *config) {
   if (!config || !config->update || config->binding_count < 0 ||
-      config->binding_count > DRASTIC_INPUT_MAX_BINDINGS ||
-      config->panel_width <= 0 || config->panel_height <= 0)
+      config->binding_count > DRASTIC_INPUT_MAX_BINDINGS)
     return NULL;
 
   DrasticInputSampler *sampler = calloc(1, sizeof(*sampler));
@@ -571,6 +569,8 @@ void drastic_input_sampler_update_runtime(
     .mouse_stylus = config->mouse_stylus,
     .motion_stylus_sensitivity = config->motion_stylus_sensitivity,
     .rotation = config->rotation,
+    .panel_width = panel_width,
+    .panel_height = panel_height,
     .screen_count = config->screen_count,
   };
   if (runtime.screen_count < 0) runtime.screen_count = 0;

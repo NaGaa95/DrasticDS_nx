@@ -47,8 +47,6 @@ typedef struct {
   u64 hotkeys[DRASTIC_INPUT_HOTKEY_COUNT];
   u64 analog_touch_button;
   int stylus_speed;
-  int panel_width;
-  int panel_height;
 } DrasticInputSamplerConfig;
 
 typedef struct {

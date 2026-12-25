@@ -8,6 +8,7 @@ bool drastic_deko_renderer_init(const DrasticRuntimeConfig *config);
 void drastic_deko_renderer_present(const DrasticRuntimeConfig *config,
     DrasticCoreRenderFrame core_render, void *env, void *clazz,
     const DrasticOverlayFrame *overlay, bool consume_core_frame);
+void drastic_deko_renderer_resize(void);
 void drastic_deko_renderer_suspend(void);
 void drastic_deko_renderer_resume(void);
 void drastic_deko_renderer_detach_core(void);
