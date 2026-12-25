@@ -13,17 +13,17 @@
 namespace {
 
 constexpr unsigned kCpuGpu = DkMemBlockFlags_CpuUncached | DkMemBlockFlags_GpuCached;
-constexpr uint32_t kUniformRingSlots = 4;
+constexpr uint32_t kFrameSlots = 4;  // The renderer has at most this many frames in flight.
 
 // Image descriptor layout:
-// 0: src (sampled)
-// 1: edges (sampled), 2: edges (storage)
-// 3: weights (sampled), 4: weights (storage)
-// 5: smaa_out (sampled), 6: smaa_out (storage)
-// 7: scale_out (storage)
-// 8: smaa_area (sampled)
-// 9: smaa_search (sampled)
-constexpr uint32_t kImageDescCount = 10;
+// 0-3: target (sampled), one for each frame in flight
+// 4: edges (sampled), 5: edges (storage)
+// 6: weights (sampled), 7: weights (storage)
+// 8: smaa_out (sampled), 9: smaa_out (storage)
+// 10: scale_out (storage)
+// 11: smaa_area (sampled)
+// 12: smaa_search (sampled)
+constexpr uint32_t kImageDescCount = 13;
 // Sampler descriptor layout: 0 = nearest, 1 = linear
 constexpr uint32_t kSamplerDescCount = 2;
 
@@ -67,9 +67,8 @@ struct DrasticDekoMako::State {
 
   dk::UniqueMemBlock descriptor_memory;
   dk::UniqueMemBlock uniform_memory;
-  uint32_t uniform_cursor = 0;
+  uint32_t frame_cursor = 0;
 
-  DkTex src_copy;
   DkTex smaa_edges;
   DkTex smaa_weights;
   DkTex smaa_out;
@@ -171,7 +170,7 @@ struct DrasticDekoMako::State {
     const size_t desc_bytes =
         kImageDescCount * sizeof(DkImageDescriptor) + kSamplerDescCount * sizeof(DkSamplerDescriptor);
     descriptor_memory = alloc_block(desc_bytes, kCpuGpu);
-    uniform_memory = alloc_block(kUniformRingSlots * DK_UNIFORM_BUF_ALIGNMENT, kCpuGpu);
+    uniform_memory = alloc_block(kFrameSlots * DK_UNIFORM_BUF_ALIGNMENT, kCpuGpu);
     if (!descriptor_memory || !uniform_memory) return false;
 
     std::memset(descriptor_memory.getCpuAddr(), 0, desc_bytes);
@@ -228,8 +227,8 @@ struct DrasticDekoMako::State {
       }
       if (!upload_rgba8(smaa_search, rgba.data())) return false;
     }
-    write_desc(8, smaa_area.image, false);
-    write_desc(9, smaa_search.image, false);
+    write_desc(11, smaa_area.image, false);
+    write_desc(12, smaa_search.image, false);
     luts_ready = true;
     return true;
   }
@@ -242,7 +241,6 @@ struct DrasticDekoMako::State {
       rebuilt = true;
       return create_tex(t, w, h, DkImageFormat_RGBA8_Unorm, flags);
     };
-    if (!check(src_copy)) return false;
     if (need_smaa) {
       if (!ensure_luts()) return false;
       if (!check(smaa_edges) || !check(smaa_weights) || !check(smaa_out)) return false;
@@ -251,21 +249,20 @@ struct DrasticDekoMako::State {
       if (!check(scale_out)) return false;
     }
     if (rebuilt) {
-      write_desc(0, src_copy.image, false);
       if (smaa_edges.memory) {
-        write_desc(1, smaa_edges.image, false);
-        write_desc(2, smaa_edges.image, true);
+        write_desc(4, smaa_edges.image, false);
+        write_desc(5, smaa_edges.image, true);
       }
       if (smaa_weights.memory) {
-        write_desc(3, smaa_weights.image, false);
-        write_desc(4, smaa_weights.image, true);
+        write_desc(6, smaa_weights.image, false);
+        write_desc(7, smaa_weights.image, true);
       }
       if (smaa_out.memory) {
-        write_desc(5, smaa_out.image, false);
-        write_desc(6, smaa_out.image, true);
+        write_desc(8, smaa_out.image, false);
+        write_desc(9, smaa_out.image, true);
       }
       if (scale_out.memory) {
-        write_desc(7, scale_out.image, true);
+        write_desc(10, scale_out.image, true);
       }
     }
     return true;
@@ -299,12 +296,8 @@ bool DrasticDekoMako::apply(DkCmdBuf cmd, const DkImage *target, uint32_t width,
   const uint32_t gy = (height + 7u) / 8u;
   const DkImageRect rect{0, 0, 0, width, height, 1};
 
-  // Copy rendered scene into src_copy (2D engine blit).
-  DkImageView target_view, src_view;
-  dkImageViewDefaults(&target_view, target);
-  dkImageViewDefaults(&src_view, &s.src_copy.image);
-  dkCmdBufBarrier(cmd, DkBarrier_Full, DkInvalidateFlags_Image);
-  dkCmdBufBlitImage(cmd, &target_view, &rect, &src_view, &rect, 0, 0);
+  const uint32_t frame_slot = s.frame_cursor++ % kFrameSlots;
+  s.write_desc(frame_slot, *target, false);
   dkCmdBufBarrier(cmd, DkBarrier_Full,
                   DkInvalidateFlags_Image | DkInvalidateFlags_Descriptors | DkInvalidateFlags_Shader);
 
@@ -314,27 +307,27 @@ bool DrasticDekoMako::apply(DkCmdBuf cmd, const DkImage *target, uint32_t width,
       s.descriptor_memory.getGpuAddr() + kImageDescCount * sizeof(DkImageDescriptor),
       kSamplerDescCount);
 
-  uint32_t current_sampled_desc = 0; // src_copy
-  const DkImage *result_image = &s.src_copy.image;
+  uint32_t current_sampled_desc = frame_slot; // target
+  const DkImage *result_image = target;
 
   if (smaa_enabled) {
-    // Pass 1: Edge detection (src point -> edges storage)
-    const DkResHandle src_pt = dkMakeTextureHandle(0, 0);
-    const DkResHandle edges_st = dkMakeImageHandle(2);
+    // Pass 1: Edge detection (target point -> edges storage)
+    const DkResHandle target_pt = dkMakeTextureHandle(frame_slot, 0);
+    const DkResHandle edges_st = dkMakeImageHandle(5);
     const DkShader *sh = &s.sh_smaa_edges;
     dkCmdBufBindShaders(cmd, DkStageFlag_Compute, &sh, 1);
-    dkCmdBufBindTextures(cmd, DkStage_Compute, 0, &src_pt, 1);
+    dkCmdBufBindTextures(cmd, DkStage_Compute, 0, &target_pt, 1);
     dkCmdBufBindImages(cmd, DkStage_Compute, 0, &edges_st, 1);
     dkCmdBufDispatchCompute(cmd, gx, gy, 1);
     dkCmdBufBarrier(cmd, DkBarrier_Primitives, DkInvalidateFlags_Image);
 
     // Pass 2: Blending weights (edges lin, area lin, search pt -> weights storage)
     const DkResHandle w_texs[3] = {
-      dkMakeTextureHandle(1, 1),
-      dkMakeTextureHandle(8, 1),
-      dkMakeTextureHandle(9, 0),
+      dkMakeTextureHandle(4, 1),
+      dkMakeTextureHandle(11, 1),
+      dkMakeTextureHandle(12, 0),
     };
-    const DkResHandle weights_st = dkMakeImageHandle(4);
+    const DkResHandle weights_st = dkMakeImageHandle(7);
     sh = &s.sh_smaa_weights;
     dkCmdBufBindShaders(cmd, DkStageFlag_Compute, &sh, 1);
     dkCmdBufBindTextures(cmd, DkStage_Compute, 0, w_texs, 3);
@@ -342,12 +335,12 @@ bool DrasticDekoMako::apply(DkCmdBuf cmd, const DkImage *target, uint32_t width,
     dkCmdBufDispatchCompute(cmd, gx, gy, 1);
     dkCmdBufBarrier(cmd, DkBarrier_Primitives, DkInvalidateFlags_Image);
 
-    // Pass 3: Neighborhood blending (src lin, weights lin -> smaa_out storage)
+    // Pass 3: Neighborhood blending (target lin, weights lin -> smaa_out storage)
     const DkResHandle b_texs[2] = {
-      dkMakeTextureHandle(0, 1),
-      dkMakeTextureHandle(3, 1),
+      dkMakeTextureHandle(frame_slot, 1),
+      dkMakeTextureHandle(6, 1),
     };
-    const DkResHandle out_st = dkMakeImageHandle(6);
+    const DkResHandle out_st = dkMakeImageHandle(9);
     sh = &s.sh_smaa_blend;
     dkCmdBufBindShaders(cmd, DkStageFlag_Compute, &sh, 1);
     dkCmdBufBindTextures(cmd, DkStage_Compute, 0, b_texs, 2);
@@ -355,13 +348,12 @@ bool DrasticDekoMako::apply(DkCmdBuf cmd, const DkImage *target, uint32_t width,
     dkCmdBufDispatchCompute(cmd, gx, gy, 1);
     dkCmdBufBarrier(cmd, DkBarrier_Primitives, DkInvalidateFlags_Image);
 
-    current_sampled_desc = 5; // smaa_out
+    current_sampled_desc = 8; // smaa_out
     result_image = &s.smaa_out.image;
   }
 
   if (scaler_enabled) {
-    const uint32_t u_slot = s.uniform_cursor++ % kUniformRingSlots;
-    const uint32_t u_offset = u_slot * DK_UNIFORM_BUF_ALIGNMENT;
+    const uint32_t u_offset = frame_slot * DK_UNIFORM_BUF_ALIGNMENT;
     const MakoScaleCB cb = {
       {0, 0},
       {int32_t(width), int32_t(height)},
@@ -372,7 +364,7 @@ bool DrasticDekoMako::apply(DkCmdBuf cmd, const DkImage *target, uint32_t width,
     std::memcpy(static_cast<uint8_t *>(s.uniform_memory.getCpuAddr()) + u_offset, &cb, sizeof(cb));
 
     const DkResHandle in_lin = dkMakeTextureHandle(current_sampled_desc, 1);
-    const DkResHandle out_st = dkMakeImageHandle(7);
+    const DkResHandle out_st = dkMakeImageHandle(10);
     const DkBufExtents ubo{s.uniform_memory.getGpuAddr() + u_offset, DK_UNIFORM_BUF_ALIGNMENT};
     const DkShader *sh = &s.sh_scale;
     dkCmdBufBindShaders(cmd, DkStageFlag_Compute, &sh, 1);
@@ -386,8 +378,9 @@ bool DrasticDekoMako::apply(DkCmdBuf cmd, const DkImage *target, uint32_t width,
   }
 
   // Blit final post-processed image back into target.
-  DkImageView result_view;
+  DkImageView result_view, target_view;
   dkImageViewDefaults(&result_view, result_image);
+  dkImageViewDefaults(&target_view, target);
   dkCmdBufBarrier(cmd, DkBarrier_Full, DkInvalidateFlags_Image);
   dkCmdBufBlitImage(cmd, &result_view, &rect, &target_view, &rect, 0, 0);
   dkCmdBufBarrier(cmd, DkBarrier_Full, DkInvalidateFlags_Image | DkInvalidateFlags_Descriptors);
