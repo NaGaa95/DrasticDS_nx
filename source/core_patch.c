@@ -41,8 +41,11 @@ void core_patch_begin(so_module *module) {
 }
 
 bool core_patch_call(uint32_t at, uint32_t target, void *function) {
-  if (read_word(at) != branch_with_link(at, target) ||
-      g_next_jump + JUMP_BYTES > JUMPS_END)
+  return core_patch_insert_call(at, branch_with_link(at, target), function);
+}
+
+bool core_patch_insert_call(uint32_t at, uint32_t from, void *function) {
+  if (read_word(at) != from || g_next_jump + JUMP_BYTES > JUMPS_END)
     return false;
   write_jump(g_next_jump, function);
   write_word(at, branch_with_link(at, g_next_jump));

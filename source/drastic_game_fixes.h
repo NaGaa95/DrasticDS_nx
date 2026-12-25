@@ -5,7 +5,7 @@
 
 #include "so_util.h"
 
-/* Errors of the core's video that show in games. After core_patch_begin(). */
+/* Errors of the core that show in games. After core_patch_begin(). */
 bool drastic_game_fixes_install(so_module *module);
 
 #endif
