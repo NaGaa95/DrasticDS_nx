@@ -22,6 +22,12 @@ constexpr size_t kMaxTextFile = 2u * 1024u * 1024u;
 constexpr size_t kMaxStageSource = 4u * 1024u * 1024u;
 constexpr size_t kMaxRawTexture = 64u * 1024u * 1024u;
 constexpr size_t kMaxSpirv = 8u * 1024u * 1024u;
+/* The two consoles' GPUs take other binaries. */
+#ifdef __SWITCH2__
+constexpr char kNativePack[] = ".nxdk2/";
+#else
+constexpr char kNativePack[] = ".nxdk/";
+#endif
 
 struct Section {
   std::string tag;
@@ -633,7 +639,7 @@ static bool parse_manifest(const std::string &relative, unsigned flags,
         return false;
     }
     if (flags & DRASTIC_CUSTOM_SHADER_LOAD_DEKO3D) {
-      const std::string pack = full_path(relative) + ".nxdk/pass" +
+      const std::string pack = full_path(relative) + kNativePack + "pass" +
                                std::to_string(pass_index);
       if (!load_deko_file(pack + ".vert.dksh", 0, &pass.vertex_deko3d,
                           &pass.vertex_deko3d_size, error, error_size) ||
@@ -644,7 +650,7 @@ static bool parse_manifest(const std::string &relative, unsigned flags,
   }
   if (flags & DRASTIC_CUSTOM_SHADER_LOAD_DEKO3D) {
     std::string marker;
-    if (!read_text(full_path(relative) + ".nxdk/pack.info", marker,
+    if (!read_text(full_path(relative) + kNativePack + "pack.info", marker,
                     error, error_size)) return false;
     const std::string count = "passes=" + std::to_string(shader->pass_count);
     if (marker.find("format=1\n") == std::string::npos ||

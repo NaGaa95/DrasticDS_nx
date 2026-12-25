@@ -5,7 +5,8 @@ OpenGL loads .dfx/.dsd sources directly. Vulkan cannot compile GLSL safely on
 the Switch, so this tool writes an adjacent <shader>.dfx.nxvk directory with
 one SPIR-V vertex/fragment pair per pass. Keep that directory beside the .dfx
 when copying the shader tree to sdmc:/switch/drastic/shaders.
-With --uam, also emit native Maxwell binaries in <shader>.dfx.nxdk.
+With --uam, also emit native Maxwell binaries in <shader>.dfx.nxdk, or with
+--switch2, the Switch 2's in <shader>.dfx.nxdk2.
 """
 
 from __future__ import annotations
@@ -44,7 +45,8 @@ def display_name(manifest: Path) -> str:
     return names[-1]
 
 
-def compile_manifest(manifest: Path, glslang: Path, uam: Path | None = None) -> None:
+def compile_manifest(manifest: Path, glslang: Path, uam: Path | None = None,
+                     switch2: bool = False) -> None:
     text = read_text(manifest)
     pass_count = len(sections(text, "pass"))
     if not 1 <= pass_count <= 16:
@@ -52,7 +54,7 @@ def compile_manifest(manifest: Path, glslang: Path, uam: Path | None = None) -> 
     name = display_name(manifest)
     output = Path(str(manifest) + ".nxvk")
     output.mkdir(parents=True, exist_ok=True)
-    native = Path(str(manifest) + ".nxdk")
+    native = Path(str(manifest) + (".nxdk2" if switch2 else ".nxdk"))
     if uam:
         native.mkdir(parents=True, exist_ok=True)
         # Write the complete marker last, so interrupted compilation is rejected.
@@ -99,6 +101,8 @@ def main() -> int:
                         help="path to glslangValidator")
     parser.add_argument("--uam", type=Path,
                         help="also compile native Deko3D packs with this uam executable")
+    parser.add_argument("--switch2", action="store_true",
+                        help="the uam is uam2: the native packs are for the Switch 2's Drako3D")
     args = parser.parse_args()
 
     glslang = args.glslang
@@ -116,7 +120,8 @@ def main() -> int:
         if not manifests:
             raise ValueError("no .dfx files were found")
         for manifest in manifests:
-            compile_manifest(manifest, glslang.resolve(), args.uam.resolve() if args.uam else None)
+            compile_manifest(manifest, glslang.resolve(), args.uam.resolve() if args.uam else None,
+                             args.switch2)
     except Exception as error:
         print(f"error: {error}", file=sys.stderr)
         return 1

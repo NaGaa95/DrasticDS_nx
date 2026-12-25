@@ -7,6 +7,9 @@
 #include <cstdio>
 #include <cstring>
 #include <switch.h>
+#ifdef __SWITCH2__
+#include "../nx2/nx2_platform.h"
+#endif
 
 extern "C" {
 #include "../config.h"
@@ -34,7 +37,15 @@ std::atomic<bool> s_in_game{true};
 // Bit 0 is fast-forward; upper bits count transitions.
 std::atomic<uint32_t> s_speed_control_state{0};
 
+#ifdef __SWITCH2__
+constexpr float kDefaultFlowScale = 0.5f;
+constexpr int kHighestTarget = 120;
+// "120 Hz docked mode"
+std::atomic<bool> s_high_refresh{false};
+#else
 constexpr float kDefaultFlowScale = 0.25f;
+constexpr int kHighestTarget = 60;
+#endif
 std::atomic<float> s_flow_scale{kDefaultFlowScale};
 std::atomic<bool> s_performance{true};
 std::atomic<uint8_t> s_mode{static_cast<uint8_t>(SwitchLSFGMode::Adaptive)};
@@ -79,7 +90,11 @@ const char *SwitchLSFG_DllPath(void) {
 }
 
 const char *SwitchLSFG_VkPipelineCachePath(void) {
+#ifdef __SWITCH2__
+  return CACHE_DIR "/lsfg-vk-pipeline-cache-nx2.bin";
+#else
   return CACHE_DIR "/lsfg-vk-pipeline-cache.bin";
+#endif
 }
 
 const char *SwitchLSFG_DekoCacheRoot(void) {
@@ -111,8 +126,12 @@ void SwitchLSFG_ReloadRuntimeSettings(void) {
 
   const int target = prefs_get_int("Wrapper/LSFGTargetFps", 0);
   const uint32_t clamped_target =
-      target <= 0 ? 0u : static_cast<uint32_t>(std::clamp(target, 40, 60));
+      target <= 0 ? 0u : static_cast<uint32_t>(std::clamp(target, 40, kHighestTarget));
   s_target_fps.store(clamped_target, std::memory_order_release);
+#ifdef __SWITCH2__
+  s_high_refresh.store(prefs_get_bool("Wrapper/LSFG120Hz", false),
+                       std::memory_order_release);
+#endif
 }
 
 void SwitchLSFG_Configure(bool deko3d) {
@@ -225,7 +244,27 @@ bool SwitchLSFG_GetMakoSMAA(void) {
 }
 
 uint32_t SwitchLSFG_DisplayRefreshHz(void) {
+#ifdef __SWITCH2__
+  return static_cast<uint32_t>(nx2DisplayRefreshRate());
+#else
   return 60u;
+#endif
+}
+
+void SwitchLSFG_FollowSource(bool active, float source_fps) {
+#ifdef __SWITCH2__
+  // From the first 50/60 FPS measurement until frame generation is turned off.
+  static bool requested = false;
+  if (!SwitchLSFG_IsEnabled() || !s_high_refresh.load(std::memory_order_acquire))
+    requested = false;
+  else if (active && source_fps >= 44.0f)
+    requested = true;
+  if (nx2DisplaySetFrameGeneration(requested))
+    nx2DisplayReapply();
+#else
+  (void)active;
+  (void)source_fps;
+#endif
 }
 
 void SwitchLSFG_RequestEnabled(bool enabled) {

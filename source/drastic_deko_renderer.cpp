@@ -11,6 +11,9 @@
 #include "lsfg/SwitchLSFGScheduler.h"
 #include "lsfg/drastic_deko_lsfg.h"
 #include "lsfg/drastic_mako_deko.h"
+#ifdef __SWITCH2__
+#include "nx2/nx2_platform.h"
+#endif
 #include <deko3d.h>
 #include <switch.h>
 #include <algorithm>
@@ -38,6 +41,12 @@ constexpr unsigned kCommandBytes = 512 * 1024, kDrawBytes = 256 * 1024;
 constexpr unsigned kPresenter = DRASTIC_DFX_SHADER_COUNT;
 constexpr unsigned kCpuGpu = DkMemBlockFlags_CpuUncached | DkMemBlockFlags_GpuCached;
 constexpr size_t kCustomBudget = 256u * 1024 * 1024;
+/* LSFG writes its pictures into the swapchain's images on the Switch. */
+#ifdef __SWITCH2__
+constexpr unsigned kDirectOutput = 0;
+#else
+constexpr unsigned kDirectOutput = DkImageFlags_UsageLoadStore;
+#endif
 /* Sizes of a screen: 256x192, 512x384, and what the GPU's 3D is drawn at beyond that. */
 constexpr unsigned kSizes = 3;
 constexpr size_t align_up(size_t n, size_t a) { return (n + a - 1) & ~(a - 1); }
@@ -151,16 +160,16 @@ char g_error[512];
 
 bool fail(const char *message) {
   std::snprintf(g_error, sizeof(g_error), "%s", message);
-  std::printf("Deko3D: %s\n", g_error);
+  std::printf(DRASTIC_DEKO3D_NAME ": %s\n", g_error);
   return false;
 }
 void require_healthy_renderer() {
-  if (g_failed) fatal_error("Deko3D renderer failed:\n%s", g_error);
+  if (g_failed) fatal_error(DRASTIC_DEKO3D_NAME " renderer failed:\n%s", g_error);
 }
 void debug(void *, const char *context, DkResult result, const char *message) {
   std::snprintf(g_error, sizeof(g_error), "%s: %s (%u)", context,
                 message, unsigned(result));
-  std::printf("Deko3D: %s\n", g_error);
+  std::printf(DRASTIC_DEKO3D_NAME ": %s\n", g_error);
   if (result != DkResult_Success) g_failed = true;
 }
 DkMemBlock memory(size_t size, unsigned flags, void *storage = nullptr) {
@@ -474,7 +483,7 @@ bool draw_ui(Slot &s, Image &out, const DrasticRuntimeConfig &config,
   if (config.stylus_visible) {
     float x, y;
     if (drastic_config_map_stylus(&config, config.stylus_x, config.stylus_y, &x, &y)) {
-      const float radius = out.width >= 1600 ? 10.f : 7.f;
+      const float radius = out.width >= 3000 ? 20.f : out.width >= 1600 ? 10.f : 7.f;
       const DrasticScreenRect cross[] = {
         {x-radius,y-2,2*radius+1,5,0,0},{x-2,y-radius,5,2*radius+1,0,0},
         {x-radius+1,y-1,2*radius-1,3,0,0},{x-1,y-radius+1,3,2*radius-1,0,0}};
@@ -552,7 +561,7 @@ bool draw_gpu3d(Slot &s, const DrasticNativeFrame &core) {
   if (scale > 1 && !g_gpu3d_ready) {
     g_gpu3d_ready = drastic_gpu3d_deko_init(g_device);
     if (!g_gpu3d_ready) {
-      std::printf("Deko3D: the 3D's resources could not be created\n");
+      std::printf(DRASTIC_DEKO3D_NAME ": the 3D's resources could not be created\n");
       drastic_gpu3d_set_scale(0);
     }
     return false; /* the next frames are made for it */
@@ -636,8 +645,13 @@ void lsfg_start_prep(bool performance) {
   job->cache_root = SwitchLSFG_DekoCacheRoot();
   job->performance = performance;
   constexpr size_t kPrepStack = 4 * 1024 * 1024;
+#ifdef __SWITCH2__
+  const int kPrepCore = nx2CoreAt(nx2CoreCount() - 2);
+#else
+  constexpr int kPrepCore = -2;
+#endif
   if (R_SUCCEEDED(threadCreate(&g_lsfg_prep_thread, lsfg_prep_entry, job.get(),
-                               nullptr, kPrepStack, 0x3B, -2))) {
+                               nullptr, kPrepStack, 0x3B, kPrepCore))) {
     if (R_SUCCEEDED(threadStart(&g_lsfg_prep_thread))) {
       g_lsfg_prep_job = std::move(job);
       g_lsfg_prep_running = true;
@@ -679,7 +693,7 @@ bool create_display() {
   for (unsigned i = 0; i < g_image_count; i++) {
     if (!create_image(g_present[i], panel_width, panel_height, DkImageFormat_RGBA8_Unorm,
           DkImageFlags_UsageRender | DkImageFlags_UsagePresent |
-          DkImageFlags_Usage2DEngine | DkImageFlags_UsageLoadStore)) return false;
+          DkImageFlags_Usage2DEngine | kDirectOutput)) return false;
     images[i] = &g_present[i].image;
   }
   DkSwapchainMaker sm;
@@ -688,8 +702,13 @@ bool create_display() {
   fatal_error_set_graphics_active(1);
   g_swapchain = dkSwapchainCreate(&sm);
   if (!g_swapchain) return fail("Could not create a native swapchain");
+#ifdef __SWITCH2__
+  /* The new swapchain has reset the window's pacing. */
+  nx2DisplayReapply();
+#else
   dkSwapchainSetSwapInterval(g_swapchain, 1);
   dkSwapchainSetCrop(g_swapchain, 0, 0, panel_width, panel_height);
+#endif
   return true;
 }
 
@@ -705,7 +724,7 @@ extern "C" bool drastic_deko_renderer_init(const DrasticRuntimeConfig *config) {
 
   DkDeviceMaker dm; dkDeviceMakerDefaults(&dm); dm.cbDebug = debug;
   g_device = dkDeviceCreate(&dm);
-  if (!g_device) return fail("Could not create a Deko3D device");
+  if (!g_device) return fail("Could not create a " DRASTIC_DEKO3D_NAME " device");
   DkQueueMaker qm; dkQueueMakerDefaults(&qm, g_device);
   /* Always enable Compute so MAKO Scaler / SMAA and LSFG can run cleanly. */
   qm.flags = DkQueueFlags_Graphics | DkQueueFlags_Compute | DkQueueFlags_DisableZcull;
@@ -791,7 +810,7 @@ extern "C" bool drastic_deko_renderer_init(const DrasticRuntimeConfig *config) {
     /* Pre-warm shader cache in the background so LSFG starts seamlessly. */
     lsfg_start_prep(st.performance);
   }
-  std::printf("Deko3D initialized: %dx%d, %u swapchain images, low latency %s, direct core framebuffer DMA\n",
+  std::printf(DRASTIC_DEKO3D_NAME " initialized: %dx%d, %u swapchain images, low latency %s, direct core framebuffer DMA\n",
               panel_width, panel_height, g_image_count, low_latency ? "on" : "off");
   return !g_failed;
 }
@@ -903,7 +922,7 @@ extern "C" void drastic_deko_renderer_present(const DrasticRuntimeConfig *config
         if (g_lsfg) {
           const DkImage *imgs[kMaxImages]{};
           for (unsigned i = 0; i < g_image_count; i++) imgs[i] = &g_present[i].image;
-          g_lsfg->set_direct_outputs(imgs, g_image_count);
+          if (kDirectOutput) g_lsfg->set_direct_outputs(imgs, g_image_count);
         } else {
           g_lsfg_session_failed = true;
           std::printf("%s\n", err.c_str());
@@ -926,6 +945,7 @@ extern "C" void drastic_deko_renderer_present(const DrasticRuntimeConfig *config
       g_lsfg->reset();
     const bool available = !g_lsfg_cache[cache_idx].failed && !g_lsfg_session_failed;
     SwitchLSFG_SetStatus(available, lsfg_plan.highRatePassthrough, preparing);
+    SwitchLSFG_FollowSource(st.active, lsfg_plan.smoothedSourceFps);
   } else {
     SwitchLSFG_SetStatus(false, false, false);
   }

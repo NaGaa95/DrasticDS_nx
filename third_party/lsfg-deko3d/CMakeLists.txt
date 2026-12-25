@@ -24,8 +24,12 @@ endfunction()
 set(_spirv_cross_root "${LSFG_SPIRV_CROSS_ROOT}")
 
 lsfg_revision("${_spirv_cross_root}" LSFG_SPIRV_CROSS_COMMIT)
-lsfg_revision("${UAM_ROOT}" LSFG_UAM_COMMIT)
-string(APPEND LSFG_UAM_COMMIT "-${UAM_PATCHES_HASH}")
+if(LSFG_UAM_REVISION)
+  set(LSFG_UAM_COMMIT "${LSFG_UAM_REVISION}")
+else()
+  lsfg_revision("${UAM_ROOT}" LSFG_UAM_COMMIT)
+  string(APPEND LSFG_UAM_COMMIT "-${UAM_PATCHES_HASH}")
+endif()
 configure_file(version.hpp.in "${CMAKE_CURRENT_BINARY_DIR}/include/lsfg/common/version.hpp" @ONLY)
 
 add_library(lsfg_spirv_cross STATIC

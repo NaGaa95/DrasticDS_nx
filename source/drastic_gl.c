@@ -811,7 +811,7 @@ static void draw_stylus_cursor(const DrasticRuntimeConfig *config) {
                                  &panel_x, &panel_y)) return;
   const int x = (int)(panel_x + 0.5f);
   const int y = (int)(panel_y + 0.5f);
-  const int radius = panel_width >= 1600 ? 10 : 7;
+  const int radius = panel_width >= 3000 ? 20 : panel_width >= 1600 ? 10 : 7;
   glEnable(GL_SCISSOR_TEST);
   glClearColor(0.0f, 0.0f, 0.0f, 1.0f);
   clear_cursor_rect(x - radius, y - 2, radius * 2 + 1, 5);

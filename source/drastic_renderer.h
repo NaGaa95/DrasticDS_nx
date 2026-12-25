@@ -37,6 +37,8 @@ void drastic_renderer_present(const DrasticRuntimeConfig *config,
                               void *env, void *clazz,
                               const DrasticOverlayFrame *overlay,
                               bool consume_core_frame);
+/* Between two frames, when the size of the panel has changed. */
+bool drastic_renderer_resize(void);
 void drastic_renderer_suspend(void);
 void drastic_renderer_resume(void);
 void drastic_renderer_shutdown(void);

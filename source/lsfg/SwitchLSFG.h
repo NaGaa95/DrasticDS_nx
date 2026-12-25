@@ -86,6 +86,8 @@ bool SwitchLSFG_GetMakoScaler(void);
 uint32_t SwitchLSFG_GetMakoSharpness(void);
 bool SwitchLSFG_GetMakoSMAA(void);
 uint32_t SwitchLSFG_DisplayRefreshHz(void);
+/* Docked with "120 Hz docked mode" on the Switch 2, a 50/60 FPS picture moves the output to 120 Hz. */
+void SwitchLSFG_FollowSource(bool active, float source_fps);
 
 void SwitchLSFG_RequestEnabled(bool enabled);
 void SwitchLSFG_ResetSession(void);

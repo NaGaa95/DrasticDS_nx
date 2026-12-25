@@ -20,11 +20,20 @@
 #include <fstream>
 #include <stdexcept>
 #include <vector>
+extern "C" {
+#include "../config.h"
+}
+
+#define LSFG_NAME "LSFG " DRASTIC_DEKO3D_NAME
 
 namespace backend = lsfg::backend;
 namespace graph = lsfg::graph;
 namespace {
+#ifdef __SWITCH2__
+constexpr uint64_t kBudget = 1024ull * 1024 * 1024; /* for 4K */
+#else
 constexpr uint64_t kBudget = 192ull * 1024 * 1024;
+#endif
 constexpr unsigned kScratch = 65536;
 constexpr unsigned kMaxDirectOutputs = 3;
 constexpr unsigned kUniformRingSlots = 4;
@@ -39,7 +48,7 @@ DkImageFormat format(graph::Format f) {
 }
 bool status(lsfg::ErrorCode code, const char *operation, std::string &error) {
   if (lsfg::succeeded(code)) return true;
-  error = std::string("LSFG Deko3D: ") + operation + " (";
+  error = std::string(LSFG_NAME ": ") + operation + " (";
   error += lsfg::error_name(code); error += ")";
   return false;
 }
@@ -91,9 +100,9 @@ struct DrasticDekoLsfg::State {
       std::memcpy(&header, pass.dksh.data(), sizeof(header));
       offsets.push_back(arena.place(header.code_size + DK_SHADER_CODE_UNUSABLE_SIZE, DK_SHADER_CODE_ALIGNMENT));
     }
-    if (arena.overflowed()) { error = "LSFG Deko3D: shader code exceeds the address range"; return false; }
+    if (arena.overflowed()) { error = LSFG_NAME ": shader code exceeds the address range"; return false; }
     code_memory = allocate(arena.block_size(), kCpuGpu | DkMemBlockFlags_Code);
-    if (!code_memory) { error = "LSFG Deko3D: shader allocation failed"; return false; }
+    if (!code_memory) { error = LSFG_NAME ": shader allocation failed"; return false; }
     shaders.resize(cache.passes.size());
     for (unsigned i = 0; i < shaders.size(); i++) {
       const auto &pass = cache.passes[i];
@@ -105,7 +114,7 @@ struct DrasticDekoLsfg::State {
       maker.control = pass.dksh.data();
       dkShaderInitialize(&shaders[i], &maker);
       if (!dkShaderIsValid(&shaders[i]) || dkShaderGetStage(&shaders[i]) != DkStage_Compute) {
-        error = "LSFG Deko3D: compute shader initialization failed"; return false;
+        error = LSFG_NAME ": compute shader initialization failed"; return false;
       }
     }
     return true;
@@ -116,11 +125,11 @@ struct DrasticDekoLsfg::State {
         .output = {width, height}, .memory_budget_bytes = kBudget};
     backend::Rejection why;
     if (!backend::accept(cache, request, plan, why)) {
-      error = "LSFG Deko3D: "; error += why.reason;
+      error = LSFG_NAME ": "; error += why.reason;
       error += ". Try Quarter flow resolution / Performance mode."; return false;
     }
     if (plan.max_scratch_bytes_per_warp > kScratch) {
-      error = "LSFG Deko3D: compute scratch exceeds the queue capacity"; return false;
+      error = LSFG_NAME ": compute scratch exceeds the queue capacity"; return false;
     }
     if (!status(backend::describe(cache.graph, descriptors), "descriptor layout failed", error)) return false;
     std::vector<dk::ImageLayout> layouts(plan.images.size());
@@ -142,7 +151,7 @@ struct DrasticDekoLsfg::State {
       offsets.push_back(arena.place(layouts[i].getSize(), layouts[i].getAlignment()));
     }
     if (arena.overflowed() || arena.block_size() > kBudget || generated_capacity == 0) {
-      error = "LSFG Deko3D: image pool exceeds the 192 MiB budget"; return false;
+      error = LSFG_NAME ": image pool exceeds the budget"; return false;
     }
     image_memory = allocate(arena.block_size(), DkMemBlockFlags_GpuCached |
         DkMemBlockFlags_Image | DkMemBlockFlags_ZeroFillInit);
@@ -153,7 +162,7 @@ struct DrasticDekoLsfg::State {
           uint64_t(plan.uniform_buffers) * kUniformRingSlots * backend::uniform_buffer_stride, kCpuGpu);
     }
     if (!image_memory || !descriptor_memory || (plan.uniform_buffers && !uniform_memory)) {
-      error = "LSFG Deko3D: image / descriptor allocation failed"; return false;
+      error = LSFG_NAME ": image / descriptor allocation failed"; return false;
     }
     images.resize(plan.images.size());
     auto *table = static_cast<DkImageDescriptor *>(descriptor_memory.getCpuAddr());
@@ -198,7 +207,7 @@ struct DrasticDekoLsfg::State {
       waits_plain = std::max(waits_plain, backend::waves::waits(plain));
       waits_waves = std::max(waits_waves, backend::waves::waits(waves[p]));
     }
-    std::printf("LSFG Deko3D: %ux%u, cap=%u, %u passes, %u images, %u MiB image pool, waits/frame %u%s\n",
+    std::printf(LSFG_NAME ": %ux%u, cap=%u, %u passes, %u images, %u MiB image pool, waits/frame %u%s\n",
         width, height, generated_capacity, unsigned(shaders.size()), unsigned(images.size()),
         arena.block_size() / (1024 * 1024),
         waves.empty() ? waits_plain : waits_waves, waves.empty() ? " (graph order)" : " (waves)");
@@ -262,12 +271,12 @@ bool DrasticDekoLsfg::prepare_cache(bool performance, const char *dll_path,
   std::ifstream file(dll_path, std::ios::binary | std::ios::ate);
   const auto size = file ? file.tellg() : std::streampos(-1);
   if (size <= 0 || size > 128 * 1024 * 1024) {
-    error = "LSFG Deko3D: Lossless.dll could not be read"; return false;
+    error = LSFG_NAME ": Lossless.dll could not be read"; return false;
   }
   std::vector<uint8_t> dll(static_cast<size_t>(size));
   file.seekg(0);
   if (!file.read(reinterpret_cast<char *>(dll.data()), dll.size())) {
-    error = "LSFG Deko3D: Lossless.dll is incomplete"; return false;
+    error = LSFG_NAME ": Lossless.dll is incomplete"; return false;
   }
   lsfg::prepare::Options options;
   options.graph.performance = performance;
@@ -283,7 +292,7 @@ bool DrasticDekoLsfg::prepare_cache(bool performance, const char *dll_path,
   if (lsfg::succeeded(lsfg::cache::read(out_directory, cached)))
     return true;
 
-  std::printf("LSFG Deko3D: preparing native shader cache (%s)\n",
+  std::printf(LSFG_NAME ": preparing native shader cache (%s)\n",
               performance ? "performance" : "quality");
   lsfg::prepare::Result result;
   try {
@@ -296,11 +305,11 @@ bool DrasticDekoLsfg::prepare_cache(bool performance, const char *dll_path,
         !status(lsfg::cache::read(out_directory, cached), "cache verification failed", error))
       return false;
     if (!lsfg::cache::same_modules(cached, result.contents)) {
-      error = "LSFG Deko3D: cache contents did not verify"; return false;
+      error = LSFG_NAME ": cache contents did not verify"; return false;
     }
     return true;
   } catch (const std::exception &e) {
-    error = std::string("LSFG Deko3D: ") + e.what();
+    error = std::string(LSFG_NAME ": ") + e.what();
     return false;
   }
 }
@@ -329,7 +338,7 @@ std::unique_ptr<DrasticDekoLsfg> DrasticDekoLsfg::create(DkDevice device,
         !s->allocate_images(width, height, error))
       return {};
     return std::unique_ptr<DrasticDekoLsfg>(new DrasticDekoLsfg(std::move(s)));
-  } catch (const std::exception &e) { error = std::string("LSFG Deko3D: ") + e.what(); return {}; }
+  } catch (const std::exception &e) { error = std::string(LSFG_NAME ": ") + e.what(); return {}; }
 }
 
 const DkImage *DrasticDekoLsfg::input() const {

@@ -33,6 +33,13 @@
 #define ANDROID_MODEL "Switch"
 #define ANDROID_DEVICE_NAME "Nintendo Switch"
 
+/* The Switch 2's Deko3D. */
+#ifdef __SWITCH2__
+#define DRASTIC_DEKO3D_NAME "Drako3D"
+#else
+#define DRASTIC_DEKO3D_NAME "Deko3D"
+#endif
+
 extern int screen_width;
 extern int screen_height;
 extern int panel_width;

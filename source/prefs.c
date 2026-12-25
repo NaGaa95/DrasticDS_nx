@@ -94,7 +94,11 @@ static void seed_defaults(void) {
   seed("Wrapper/LSFGMode", "adaptive");
   seed("Wrapper/LSFGMultiplier", "2");
   seed("Wrapper/LSFGTargetFps", "0");
+#ifdef __SWITCH2__
+  seed("Wrapper/LSFGFlowScale", "0.5");
+#else
   seed("Wrapper/LSFGFlowScale", "0.25");
+#endif
   seed("Wrapper/LSFGPerformance", "true");
   seed("Wrapper/MakoScaler", "false");
   seed("Wrapper/MakoScalerSharpness", "50");

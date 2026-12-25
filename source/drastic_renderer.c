@@ -2,6 +2,10 @@
 #include "drastic_deko_renderer.h"
 #include "drastic_background.h"
 #include "config.h"
+#include "lsfg/SwitchLSFG.h"
+#ifdef __SWITCH2__
+#include "nx2/nx2_platform.h"
+#endif
 
 #include <string.h>
 #include <sys/stat.h>
@@ -33,6 +37,7 @@ void drastic_vk_renderer_present(const DrasticRuntimeConfig *config,
                                  bool consume_core_frame);
 void drastic_vk_renderer_suspend(void);
 void drastic_vk_renderer_resume(void);
+bool drastic_vk_renderer_resize(void);
 void drastic_vk_renderer_shutdown(void);
 unsigned drastic_vk_renderer_frame_count(void);
 bool drastic_vk_renderer_lsfg_available(void);
@@ -65,11 +70,16 @@ bool drastic_renderer_is_deko3d(void) {
 }
 
 const char *drastic_renderer_backend_name(void) {
-  if (drastic_renderer_is_deko3d()) return "Deko3D";
+  if (drastic_renderer_is_deko3d()) return DRASTIC_DEKO3D_NAME;
   return drastic_renderer_is_vulkan() ? "Vulkan" : "OpenGL";
 }
 
 bool drastic_renderer_init(const DrasticRuntimeConfig *config) {
+#ifdef __SWITCH2__
+  /* The launcher, another program of this process, used the GPU before. */
+  if (drastic_renderer_is_deko3d()) nx2GpuReleaseForDrako3d();
+  else nx2MesaGpuRecover();
+#endif
   drastic_background_init(config);
   if (drastic_renderer_is_deko3d()) return drastic_deko_renderer_init(config);
   return drastic_renderer_is_vulkan() ? drastic_vk_renderer_init(config)
@@ -81,6 +91,9 @@ void drastic_renderer_present(const DrasticRuntimeConfig *config,
                               void *env, void *clazz,
                               const DrasticOverlayFrame *overlay,
                               bool consume_core_frame) {
+#ifdef __SWITCH2__
+  nx2DisplayApply(1);
+#endif
   overlay = drastic_background_compose(config, panel_width, panel_height, overlay);
   if (drastic_renderer_is_deko3d())
     drastic_deko_renderer_present(config, core_render, env, clazz, overlay,
@@ -91,6 +104,16 @@ void drastic_renderer_present(const DrasticRuntimeConfig *config,
   else
     drastic_gl_renderer_present(config, core_render, env, clazz, overlay,
                                 consume_core_frame);
+}
+
+bool drastic_renderer_resize(void) {
+  bool resized = true;
+  if (drastic_renderer_is_deko3d()) drastic_deko_renderer_resize();
+  else if (drastic_renderer_is_vulkan()) resized = drastic_vk_renderer_resize();
+#ifdef __SWITCH2__
+  nx2DisplayReapply();
+#endif
+  return resized;
 }
 
 void drastic_renderer_suspend(void) {
@@ -107,9 +130,12 @@ void drastic_renderer_resume(void) {
 
 void drastic_renderer_shutdown(void) {
   drastic_background_shutdown();
-  if (drastic_renderer_is_deko3d()) { drastic_deko_renderer_shutdown(); return; }
-  if (drastic_renderer_is_vulkan()) drastic_vk_renderer_shutdown();
+  if (drastic_renderer_is_deko3d()) drastic_deko_renderer_shutdown();
+  else if (drastic_renderer_is_vulkan()) drastic_vk_renderer_shutdown();
   else drastic_gl_renderer_shutdown();
+#ifdef __SWITCH2__
+  if (nx2DisplaySetFrameGeneration(false)) nx2DisplayReapply();
+#endif
 }
 
 void drastic_renderer_detach_core(void) {

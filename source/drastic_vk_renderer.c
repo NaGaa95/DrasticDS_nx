@@ -35,6 +35,7 @@
 #define drastic_renderer_present drastic_vk_renderer_present
 #define drastic_renderer_suspend drastic_vk_renderer_suspend
 #define drastic_renderer_resume drastic_vk_renderer_resume
+#define drastic_renderer_resize drastic_vk_renderer_resize
 #define drastic_renderer_shutdown drastic_vk_renderer_shutdown
 #define drastic_renderer_frame_count drastic_vk_renderer_frame_count
 #define drastic_renderer_lsfg_available drastic_vk_renderer_lsfg_available
@@ -581,6 +582,49 @@ static int create_command_resources(void) {
   return 1;
 }
 
+static int create_framebuffers(void) {
+  for (uint32_t index = 0; index < g_image_count; index++) {
+    const VkImageViewCreateInfo view_info = {
+      .sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO,
+      .image = g_swap_images[index],
+      .viewType = VK_IMAGE_VIEW_TYPE_2D,
+      .format = g_format,
+      .components = {
+        VK_COMPONENT_SWIZZLE_IDENTITY, VK_COMPONENT_SWIZZLE_IDENTITY,
+        VK_COMPONENT_SWIZZLE_IDENTITY, VK_COMPONENT_SWIZZLE_IDENTITY,
+      },
+      .subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1},
+    };
+    if (!vk_ok(vkCreateImageView(g_device, &view_info, NULL,
+                                  &g_swap_views[index])))
+      return 0;
+    const VkFramebufferCreateInfo framebuffer_info = {
+      .sType = VK_STRUCTURE_TYPE_FRAMEBUFFER_CREATE_INFO,
+      .renderPass = g_render_pass,
+      .attachmentCount = 1,
+      .pAttachments = &g_swap_views[index],
+      .width = g_extent.width,
+      .height = g_extent.height,
+      .layers = 1,
+    };
+    if (!vk_ok(vkCreateFramebuffer(g_device, &framebuffer_info, NULL,
+                                    &g_framebuffers[index])))
+      return 0;
+  }
+  return 1;
+}
+
+static void destroy_framebuffers(void) {
+  for (uint32_t index = 0; index < g_image_count; index++) {
+    if (g_framebuffers[index])
+      vkDestroyFramebuffer(g_device, g_framebuffers[index], NULL);
+    if (g_swap_views[index])
+      vkDestroyImageView(g_device, g_swap_views[index], NULL);
+    g_framebuffers[index] = VK_NULL_HANDLE;
+    g_swap_views[index] = VK_NULL_HANDLE;
+  }
+}
+
 static int create_render_targets(void) {
   const VkAttachmentDescription attachment = {
     .format = g_format,
@@ -660,35 +704,7 @@ static int create_render_targets(void) {
   if (!vk_ok(vkCreateRenderPass(g_device, &filter_render_pass_info, NULL,
                                  &g_filter_render_pass)))
     return 0;
-  for (uint32_t index = 0; index < g_image_count; index++) {
-    const VkImageViewCreateInfo view_info = {
-      .sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO,
-      .image = g_swap_images[index],
-      .viewType = VK_IMAGE_VIEW_TYPE_2D,
-      .format = g_format,
-      .components = {
-        VK_COMPONENT_SWIZZLE_IDENTITY, VK_COMPONENT_SWIZZLE_IDENTITY,
-        VK_COMPONENT_SWIZZLE_IDENTITY, VK_COMPONENT_SWIZZLE_IDENTITY,
-      },
-      .subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1},
-    };
-    if (!vk_ok(vkCreateImageView(g_device, &view_info, NULL,
-                                  &g_swap_views[index])))
-      return 0;
-    const VkFramebufferCreateInfo framebuffer_info = {
-      .sType = VK_STRUCTURE_TYPE_FRAMEBUFFER_CREATE_INFO,
-      .renderPass = g_render_pass,
-      .attachmentCount = 1,
-      .pAttachments = &g_swap_views[index],
-      .width = g_extent.width,
-      .height = g_extent.height,
-      .layers = 1,
-    };
-    if (!vk_ok(vkCreateFramebuffer(g_device, &framebuffer_info, NULL,
-                                    &g_framebuffers[index])))
-      return 0;
-  }
-  return 1;
+  return create_framebuffers();
 }
 
 static int create_sampled_texture(SampledTexture *texture, uint32_t width,
@@ -1107,21 +1123,10 @@ static int create_pipeline(void) {
     .sType = VK_STRUCTURE_TYPE_PIPELINE_INPUT_ASSEMBLY_STATE_CREATE_INFO,
     .topology = VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST,
   };
-  const VkViewport viewport = {
-    .x = 0.0f,
-    .y = 0.0f,
-    .width = (float)g_extent.width,
-    .height = (float)g_extent.height,
-    .minDepth = 0.0f,
-    .maxDepth = 1.0f,
-  };
-  const VkRect2D scissor = {{0, 0}, g_extent};
   const VkPipelineViewportStateCreateInfo viewport_state = {
     .sType = VK_STRUCTURE_TYPE_PIPELINE_VIEWPORT_STATE_CREATE_INFO,
     .viewportCount = 1,
-    .pViewports = &viewport,
     .scissorCount = 1,
-    .pScissors = &scissor,
   };
   const VkPipelineRasterizationStateCreateInfo rasterization = {
     .sType = VK_STRUCTURE_TYPE_PIPELINE_RASTERIZATION_STATE_CREATE_INFO,
@@ -1150,6 +1155,14 @@ static int create_pipeline(void) {
     .attachmentCount = 1,
     .pAttachments = &blend_attachment,
   };
+  const VkDynamicState dynamic_states[2] = {
+    VK_DYNAMIC_STATE_VIEWPORT, VK_DYNAMIC_STATE_SCISSOR
+  };
+  const VkPipelineDynamicStateCreateInfo dynamic_state = {
+    .sType = VK_STRUCTURE_TYPE_PIPELINE_DYNAMIC_STATE_CREATE_INFO,
+    .dynamicStateCount = 2,
+    .pDynamicStates = dynamic_states,
+  };
   const VkGraphicsPipelineCreateInfo pipeline_info = {
     .sType = VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO,
     .stageCount = 2,
@@ -1160,6 +1173,7 @@ static int create_pipeline(void) {
     .pRasterizationState = &rasterization,
     .pMultisampleState = &multisample,
     .pColorBlendState = &blend,
+    .pDynamicState = &dynamic_state,
     .layout = g_pipeline_layout,
     .renderPass = g_render_pass,
     .subpass = 0,
@@ -1922,7 +1936,8 @@ static void build_draws(const DrasticRuntimeConfig *config,
   if (config->stylus_visible &&
       drastic_config_map_stylus(config, config->stylus_x, config->stylus_y,
                                  &cursor_x, &cursor_y)) {
-    const float radius = g_extent.width >= 1600 ? 10.0f : 7.0f;
+    const float radius = g_extent.width >= 3000 ? 20.0f
+                         : g_extent.width >= 1600 ? 10.0f : 7.0f;
     add_solid_rectangle(cursor_x - radius, cursor_y - 2.0f,
                         radius * 2.0f + 1.0f, 5.0f, 0.0f, 0.0f, 0.0f);
     add_solid_rectangle(cursor_x - 2.0f, cursor_y - radius, 5.0f,
@@ -2214,6 +2229,17 @@ static int record_filter_chains(VkCommandBuffer command,
   return 1;
 }
 
+static void set_viewport(VkCommandBuffer command, uint32_t width, uint32_t height) {
+  const VkViewport viewport = {
+    .x = 0.0f, .y = 0.0f,
+    .width = (float)width, .height = (float)height,
+    .minDepth = 0.0f, .maxDepth = 1.0f,
+  };
+  const VkRect2D scissor = {{0, 0}, {width, height}};
+  vkCmdSetViewport(command, 0, 1, &viewport);
+  vkCmdSetScissor(command, 0, 1, &scissor);
+}
+
 static int record_custom_final_draws(VkCommandBuffer command) {
   if (!g_custom.valid || !g_custom.shader.pass_count) return 0;
   const int pass_index = g_custom.shader.pass_count - 1;
@@ -2223,14 +2249,6 @@ static int record_custom_final_draws(VkCommandBuffer command) {
                     g_custom.pipelines[pass_index]);
   const VkDeviceSize vertex_offset = g_staging_base + g_vertex_offset;
   vkCmdBindVertexBuffers(command, 0, 1, &g_staging_buffer, &vertex_offset);
-  const VkViewport viewport = {
-    .x = 0.0f, .y = 0.0f,
-    .width = (float)g_extent.width, .height = (float)g_extent.height,
-    .minDepth = 0.0f, .maxDepth = 1.0f,
-  };
-  const VkRect2D scissor = {{0, 0}, g_extent};
-  vkCmdSetViewport(command, 0, 1, &viewport);
-  vkCmdSetScissor(command, 0, 1, &scissor);
   for (uint32_t index = 0; index < g_custom_draw_count; index++) {
     const CustomFinalDraw *draw = &g_custom_draws[index];
     SampledTexture *input = custom_sampled_texture(
@@ -2298,6 +2316,7 @@ static int record_commands(VkCommandBuffer command, uint32_t image_index,
     .pClearValues = &clear,
   };
   vkCmdBeginRenderPass(command, &render_begin, VK_SUBPASS_CONTENTS_INLINE);
+  set_viewport(command, g_extent.width, g_extent.height);
   if (config->video_filter == DRASTIC_FILTER_CUSTOM &&
       !record_custom_final_draws(command)) {
     vkCmdEndRenderPass(command);
@@ -2765,6 +2784,7 @@ void drastic_renderer_present(const DrasticRuntimeConfig *config,
     if (plan.reset_history && g_lsfg_runtime)
       lsfg_nx_reset_history(g_lsfg_runtime);
     SwitchLSFG_SetStatus(true, plan.high_rate_passthrough, false);
+    SwitchLSFG_FollowSource(lsfg_state.active, plan.smoothed_source_fps);
   } else {
     SwitchLSFG_SetStatus(false, false, false);
   }
@@ -2825,13 +2845,28 @@ void drastic_renderer_resume(void) {
   g_overlay_generation = UINT64_MAX;
 }
 
-void drastic_renderer_shutdown(void) {
-  if (g_device) vkDeviceWaitIdle(g_device);
+static void destroy_swapchain_users(void) {
   lsfg_destroy_runtime();
   if (g_mako_runtime) {
     mako_vk_destroy(g_mako_runtime);
     g_mako_runtime = NULL;
   }
+}
+
+bool drastic_renderer_resize(void) {
+  drastic_renderer_suspend();
+  destroy_swapchain_users();
+  g_mako_init_attempted = 0;
+  g_lsfg_init_attempted = 0;
+  destroy_framebuffers();
+  vkDestroySwapchainKHR(g_device, g_swapchain, NULL);
+  g_swapchain = VK_NULL_HANDLE;
+  return create_swapchain() && create_framebuffers();
+}
+
+void drastic_renderer_shutdown(void) {
+  if (g_device) vkDeviceWaitIdle(g_device);
+  destroy_swapchain_users();
   if (g_lsfg_scheduler) {
     SwitchLSFG_SchedulerDestroy(g_lsfg_scheduler);
     g_lsfg_scheduler = NULL;
@@ -2888,12 +2923,7 @@ void drastic_renderer_shutdown(void) {
       vkDestroyBuffer(g_device, g_staging_buffer, NULL);
     if (g_staging_memory)
       vkFreeMemory(g_device, g_staging_memory, NULL);
-    for (uint32_t index = 0; index < g_image_count; index++) {
-      if (g_framebuffers[index])
-        vkDestroyFramebuffer(g_device, g_framebuffers[index], NULL);
-      if (g_swap_views[index])
-        vkDestroyImageView(g_device, g_swap_views[index], NULL);
-    }
+    destroy_framebuffers();
     if (g_render_pass)
       vkDestroyRenderPass(g_device, g_render_pass, NULL);
     if (g_filter_render_pass)
