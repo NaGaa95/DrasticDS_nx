@@ -445,7 +445,7 @@ int so_load(so_module *mod, const char *filename, void *base, size_t max_size) {
 
   // reserve virtual memory space for the entire LOAD zone
   virtmemLock();
-  mod->load_virtbase = virtmemFindCodeMemory(mod->load_size, 0x1000);
+  mod->load_virtbase = find_large_aligned(virtmemFindCodeMemory, mod->load_size, 0x1000);
   mod->load_memrv = virtmemAddReservation(mod->load_virtbase, mod->load_size);
   virtmemUnlock();
 

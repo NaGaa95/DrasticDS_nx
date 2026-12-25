@@ -919,7 +919,7 @@ static AshmemRegion *ashmem_get(int fd) {
 
 static int ashmem_make_alias(AshmemRegion *region, void *raw, size_t size) {
   virtmemLock();
-  void *canonical = virtmemFindCodeMemory(size, MMAP_PAGE);
+  void *canonical = find_large_aligned(virtmemFindCodeMemory, size, MMAP_PAGE);
   VirtmemReservation *reservation = canonical ? virtmemAddReservation(canonical, size) : NULL;
   virtmemUnlock();
   if (!canonical || !reservation)
@@ -960,7 +960,7 @@ static int ashmem_make_alias(AshmemRegion *region, void *raw, size_t size) {
 int ASharedMemory_create_fake(const char *name, size_t size) {
   (void)name;
   size_t sz = (size + 0xFFF) & ~(size_t)0xFFF;
-  void *p = memalign(0x1000, sz);
+  void *p = memalign(sz >= LARGE_PAGE ? LARGE_PAGE : MMAP_PAGE, sz);
   if (!p) {
 
     errno = ENOMEM;
@@ -1722,7 +1722,7 @@ static void *ashmem_view_create(int ash_index, AshmemRegion *region,
   }
 
   virtmemLock();
-  void *base = virtmemFindAslr(size, MMAP_PAGE);
+  void *base = find_large_aligned(virtmemFindAslr, size, MMAP_PAGE);
   VirtmemReservation *reservation = base ?
       virtmemAddReservation(base, size) : NULL;
   virtmemUnlock();
@@ -1966,7 +1966,7 @@ void *mmap_fake(void *addr, size_t length, int prot, int flags, int fd, off_t of
   // PROT_NONE requests reserve address space without committing memory.
   if (prot == PROT_NONE) {
     virtmemLock();
-    void *base = virtmemFindAslr(len, 0);
+    void *base = find_large_aligned(virtmemFindAslr, len, 0);
     VirtmemReservation *rv = base ? virtmemAddReservation(base, len) : NULL;
     virtmemUnlock();
     if (!base || !rv) {

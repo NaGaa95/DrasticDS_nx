@@ -9,7 +9,15 @@
 #ifndef __UTIL_H__
 #define __UTIL_H__
 
+#include <stddef.h>
+
+#define LARGE_PAGE 0x200000
+
 void cpu_boost(int on);
+
+// Address space for memory that is aligned to a large page: the kernel maps it with large pages where both are, and
+// the CPU keeps far more of it in its TLB. The caller holds virtmemLock().
+void *find_large_aligned(void *(*find)(size_t size, size_t guard_size), size_t size, size_t guard_size);
 
 int ret0(void);
 
