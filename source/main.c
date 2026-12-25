@@ -987,7 +987,7 @@ int main(void) {
                            jni_make_string(runtime.firmware_nickname),
                            (int)runtime.firmware_userdata);
   core.setAutosaveInterval(fake_env, clazz, runtime.autosave_seconds);
-  core.setAudioVolume(fake_env, clazz, runtime.volume);
+  core.setAudioVolume(fake_env, clazz, 100);  // The volume is applied to its output.
   opensles_set_master_volume((unsigned)runtime.volume);
   core.setHingeStatus(fake_env, clazz, 0);
   core.setWhitenoiseFeed(fake_env, clazz, 0);
@@ -1055,7 +1055,6 @@ int main(void) {
     .get_snapshots_direct = core.getSnapshots16Direct,
     .reset_ds = core.resetDS,
     .apply_config = core.applyConfig,
-    .set_audio_volume = core.setAudioVolume,
     .set_autosave_interval = core.setAutosaveInterval,
     .get_cheat_count = core.getCheatCount,
     .get_cheat_enabled = core.getCheatEnabled,

@@ -23,7 +23,6 @@ typedef struct {
   void (*get_snapshots_direct)(void *, void *, void *, void *, void *);
   void (*reset_ds)(void *, void *);
   void (*apply_config)(void *, void *, DrasticJLong);
-  void (*set_audio_volume)(void *, void *, int);
   void (*set_autosave_interval)(void *, void *, int);
 
   int (*get_cheat_count)(void *, void *);

@@ -2347,9 +2347,6 @@ static void update_audio_input(DrasticIngameMenu *menu, u64 pressed) {
       menu->config->volume = clamp_int(menu->config->volume + direction * 5,
                                        0, 100);
       save_int("Wrapper/Volume", menu->config->volume);
-      if (menu->core.set_audio_volume)
-        menu->core.set_audio_volume(menu->core.env, menu->core.clazz,
-                                    menu->config->volume);
       opensles_set_master_volume((unsigned)menu->config->volume);
       break;
     case AUDIO_SOUND: save_bool("Drastic/SoundEnabled",
