@@ -71,7 +71,7 @@ struct DrasticDekoLsfg::State {
   dk::UniqueMemBlock allocate(uint64_t size, unsigned flags) {
     size = (size + DK_MEMBLOCK_ALIGNMENT - 1) & ~(uint64_t(DK_MEMBLOCK_ALIGNMENT) - 1);
     if (!size || size > backend::max_memory_block_bytes) return {};
-    return dk::MemBlockMaker{device, uint32_t(size)}.setFlags(flags).create();
+    return dk::MemBlockMaker{device, uint32_t(size)}.setFlags(flags).tryCreate();
   }
 
   bool load_cache_directory(const std::string &directory, std::string &error) {

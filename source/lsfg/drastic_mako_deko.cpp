@@ -82,7 +82,7 @@ struct DrasticDekoMako::State {
   dk::UniqueMemBlock alloc_block(size_t size, unsigned flags) {
     size = align_up(size, DK_MEMBLOCK_ALIGNMENT);
     if (!size || size > UINT32_MAX) return {};
-    return dk::MemBlockMaker{device, uint32_t(size)}.setFlags(flags).create();
+    return dk::MemBlockMaker{device, uint32_t(size)}.setFlags(flags).tryCreate();
   }
 
   bool create_tex(DkTex &tex, uint32_t w, uint32_t h, DkImageFormat fmt, unsigned flags) {

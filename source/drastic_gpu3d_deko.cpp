@@ -52,7 +52,7 @@ DkMemBlock allocate(size_t bytes, unsigned flags) {
   DkMemBlockMaker maker;
   dkMemBlockMakerDefaults(&maker, g.device, uint32_t(align_up(bytes, DK_MEMBLOCK_ALIGNMENT)));
   maker.flags = flags;
-  return dkMemBlockCreate(&maker);
+  return dkMemBlockTryCreate(&maker);
 }
 
 void release(DkMemBlock &memory) {

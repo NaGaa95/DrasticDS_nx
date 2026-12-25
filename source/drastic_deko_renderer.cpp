@@ -168,7 +168,7 @@ DkMemBlock memory(size_t size, unsigned flags, void *storage = nullptr) {
   DkMemBlockMaker maker;
   dkMemBlockMakerDefaults(&maker, g_device, align_up(size, DK_MEMBLOCK_ALIGNMENT));
   maker.flags = flags; maker.storage = storage;
-  return dkMemBlockCreate(&maker);
+  return dkMemBlockTryCreate(&maker);
 }
 bool create_image(Image &t, unsigned w, unsigned h, DkImageFormat format,
                   unsigned flags = DkImageFlags_UsageRender | DkImageFlags_Usage2DEngine) {
@@ -353,10 +353,15 @@ unsigned size_index(unsigned screen) {
   return width == 256 ? 0 : width == 512 ? 1 : 2;
 }
 /* The images of the third size are made when they are first used. */
+void make_filter_image(Image &image, unsigned screen, unsigned scale) {
+  if (image.memory) return;
+  if (!create_image(image, g_screen[screen]->width * scale, g_screen[screen]->height * scale, DkImageFormat_RGBA8_Unorm))
+    g_failed = true;
+  require_healthy_renderer();
+}
 Image *work_image(unsigned screen, unsigned work) {
   Image &image = g_work[screen][size_index(screen)][work];
-  const unsigned scale = work == 2 ? 2 : 1;
-  if (!image.memory) create_image(image, g_screen[screen]->width * scale, g_screen[screen]->height * scale, DkImageFormat_RGBA8_Unorm);
+  make_filter_image(image, screen, work == 2 ? 2 : 1);
   return &image;
 }
 Image *role(unsigned screen, DrasticDfxTextureRole r) {
@@ -375,9 +380,7 @@ Image *custom_input(unsigned screen, unsigned index) {
   if (spec.kind == DRASTIC_CUSTOM_TEXTURE_FRAMEBUFFER) return g_screen[screen];
   if (spec.kind == DRASTIC_CUSTOM_TEXTURE_RAW) return &g_custom->raw[index];
   Image &image = g_custom->targets[screen][size_index(screen)][index];
-  if (!image.memory)
-    create_image(image, g_screen[screen]->width * spec.output_scale, g_screen[screen]->height * spec.output_scale,
-                 DkImageFormat_RGBA8_Unorm);
+  make_filter_image(image, screen, spec.output_scale);
   return &image;
 }
 bool custom_pass(Slot &s, unsigned screen, unsigned pass_index, Image &out,
