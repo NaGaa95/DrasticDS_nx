@@ -1122,6 +1122,8 @@ int main(void) {
   unsigned boot_frames = 0;
   int persisted_cheats_applied = 0;
   RuntimeHud hud = {0};
+  /* Without the lock, "Close" on the HOME Menu ends the program where it is. */
+  appletLockExit();
   while (!controls.exit_requested &&
          !__atomic_load_n(&game.finished, __ATOMIC_ACQUIRE)) {
     if (!appletMainLoop()) break;
@@ -1246,6 +1248,7 @@ int main(void) {
   saltynx_stop();
   switchStorageShutdown();
   pthr_return_to_main_core();
+  appletUnlockExit();
   extern void NX_NORETURN __libnx_exit(int rc);
   __libnx_exit(0);
   return 0;
