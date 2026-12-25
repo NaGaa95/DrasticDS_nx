@@ -54,6 +54,13 @@ enum {
 
   AUXSPICNT_HIGH = 0x1a1,
   AUXSPICNT_SAVE_CHIP = 0x20,
+
+  /* Where the recompiler makes the operands of SMLALBB, SMLALBT, SMLALTB and SMLALTT. */
+  SMLAL_RM = 0x934e8,
+  SMLAL_RS = 0x94814,
+  /* And where it doubles Rn for QDADD and QDSUB, and adds it for QADD and QDADD. */
+  QDADD_DOUBLE = 0x94c3c,
+  QADD_ADD = 0x94c7c,
 };
 
 static void (*g_remap_bank)(uint8_t *vram, uint8_t *data, unsigned bank, unsigned control, unsigned unmap);
@@ -131,6 +138,26 @@ static bool fix_save_chip(void) {
          core_patch_insert_call(STORE_ARM7_CARD + 12, 0x38296913, (void *)store_io_byte);
 }
 
+/* The recompiler shifted both operands one bit too far, and never took the upper half of Rm. */
+static bool fix_smlal_halves(void) {
+  return core_patch_word(SMLAL_RM, 0x528f8015, 0x52878015) &&       /* mov w21, #0x3c00 */
+         core_patch_word(SMLAL_RM + 8, 0x72a26035, 0x72a26015) &&   /* movk w21, #0x1300, lsl #16: sxth */
+         core_patch_word(SMLAL_RS, 0x528f802b, 0x5287802b) &&       /* mov w11, #0x3c01 */
+         core_patch_word(SMLAL_RS + 4, 0x72a2620b, 0x72a2600b) &&   /* movk w11, #0x1300, lsl #16: sxth */
+         core_patch_word(SMLAL_RS + 8, 0x5287802d, 0x36300054) &&   /* tbz w20, #6, .+8 */
+         core_patch_word(SMLAL_RS + 12, 0x721a029f, 0x1144116b) &&  /* add w11, w11, #0x104, lsl #12: asr #16 */
+         core_patch_word(SMLAL_RS + 16, 0x72a2602d, 0x36280054) &&  /* tbz w20, #5, .+8 */
+         core_patch_word(SMLAL_RS + 20, 0x3210016b, 0x114412b5) &&  /* add w21, w21, #0x104, lsl #12: asr #16 */
+         core_patch_word(SMLAL_RS + 24, 0x1a8b01ab, 0xd503201f);    /* nop */
+}
+
+/* Rn was added without its sign, so QADD of a negative value gave 0x7fffffff. The doubled Rn was not used. */
+static bool fix_qadd(void) {
+  return core_patch_word(QADD_ADD, 0x5288000e, 0x5298000e) &&          /* mov w14, #0xc000: sxtw */
+         core_patch_word(QDADD_DOUBLE, 0x53103ec9, 0x53103ecb) &&      /* lsl w11, w22, #16 */
+         core_patch_word(QDADD_DOUBLE + 8, 0x2a0903eb, 0x52a00029);    /* mov w9, #0x10000: w1 */
+}
+
 bool drastic_game_fixes_install(so_module *module) {
   static const uint32_t remap_calls[] = {
     0x3980c, 0x39864, 0x3d6bc, 0x3d70c, 0x3d9f4, 0x3da44, 0x3da9c, 0x3daec,
@@ -141,7 +168,7 @@ bool drastic_game_fixes_install(so_module *module) {
     if (!core_patch_call(remap_calls[i], REMAP_BANK, (void *)remap_bank)) return false;
   g_remap_bank = (void (*)(uint8_t *, uint8_t *, unsigned, unsigned, unsigned))core_patch_address(REMAP_BANK);
   g_unmap_pages = (void (*)(void *, uint32_t, uint32_t))core_patch_address(UNMAP_PAGES);
-  if (!fix_save_chip()) return false;
+  if (!fix_save_chip() || !fix_smlal_halves() || !fix_qadd()) return false;
   g_save_transfer = (uint32_t (*)(uint8_t *, uint32_t))core_patch_address(SAVE_TRANSFER);
   g_save_deselect = (void (*)(uint8_t *))core_patch_address(SAVE_DESELECT);
   return true;
