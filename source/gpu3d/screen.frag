@@ -78,7 +78,8 @@ vec3 layer(int index, ivec2 at) { return texelFetch(layers, at + ivec2(0, index 
 void main() {
   ivec2 at = ivec2(FRAGMENT_POSITION);
   int scale = picture_scale();
-  ivec2 ds = at / scale;
+  // (the compiler's integer division is not exact)
+  ivec2 ds = ivec2(FRAGMENT_POSITION / float(scale));
   uint line = constants.lines[(pass.output_ == 1u ? 2 : int(pass.engine)) * 48 + (ds.y >> 2)][ds.y & 3];
   vec4 result;
   if (pass.output_ == 2u) {

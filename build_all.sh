@@ -130,11 +130,12 @@ fi
   echo "glslangValidator is required to compile the Vulkan filters." >&2
   exit 1
 }
-UAM=${UAM:-$(command -v uam || true)}
-[[ -n "$UAM" && -x "$UAM" ]] || {
-  echo "uam (devkitPro tools) is required to compile the native Deko3D shaders." >&2
-  exit 1
-}
+for command_name in meson bison flex; do
+  command -v "$command_name" >/dev/null || {
+    echo "$command_name is required to build uam, which compiles the native Deko3D shaders." >&2
+    exit 1
+  }
+done
 
 # mesa-nx's newest deko3d goes over devkitPro's
 DEKO3D_SDK_ZIP="$(printf '%s\n' "$ROOT"/mesa-nx/dist/deko3d-*-switch-horizon-sdk.zip | sort -V | tail -n 1)"
@@ -160,6 +161,19 @@ echo "==== clean previous outputs ===="
 make -C "$APP" clean >/dev/null
 make -C "$APP/launcher" clean >/dev/null
 make -C "$APP/launcher/fwd" clean >/dev/null
+
+DEKO_DEPS="$BUILD_CACHE/deko-deps"
+echo "==== native Deko3D LSFG dependencies ===="
+cmake -S "$APP/source/deko_compiler" -B "$DEKO_DEPS" -G Ninja \
+  -DCMAKE_TOOLCHAIN_FILE="$DEVKITPRO/cmake/Switch.cmake" -DCMAKE_BUILD_TYPE=Release
+cmake --build "$DEKO_DEPS" --parallel "$JOBS"
+
+# devkitPro's uam lacks the fixes of source/deko_compiler/uam.
+echo "==== shader compiler for this PC ===="
+UAM_BUILD="$BUILD_CACHE/uam-$(cat "$APP"/source/deko_compiler/uam/*.patch | sha256sum | cut -c1-8)"
+bash "$APP/tools/build_uam.sh" "$DEKO_DEPS/_deps/dolphin_uam-src" "$UAM_BUILD"
+UAM="$UAM_BUILD/uam"
+if [[ -f "$UAM.exe" ]]; then UAM="$UAM.exe"; fi
 
 echo "==== Drastic Android post-FX programs ===="
 "$PYTHON3" "$APP/tools/build_dfx.py" \
@@ -218,12 +232,6 @@ storage_include_args=(
   LIBSMB2_INCLUDE="$LIBSMB2_INCLUDE_DIR"
   LIBUSBHSFS_INCLUDE="$LIBUSBHSFS_INCLUDE_DIR"
 )
-
-DEKO_DEPS="$BUILD_CACHE/deko-deps"
-echo "==== native Deko3D LSFG dependencies ===="
-cmake -S "$APP/source/deko_compiler" -B "$DEKO_DEPS" -G Ninja \
-  -DCMAKE_TOOLCHAIN_FILE="$DEVKITPRO/cmake/Switch.cmake" -DCMAKE_BUILD_TYPE=Release
-cmake --build "$DEKO_DEPS" --parallel "$JOBS"
 
 echo "==== unified DraStic host: Deko3D + Vulkan + NVC0 + Zink ===="
 make -C "$APP" -j"$JOBS" "${storage_include_args[@]}" \

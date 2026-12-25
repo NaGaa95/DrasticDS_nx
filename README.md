@@ -249,8 +249,10 @@ folder tree to `/switch/drastic/shaders/`, then choose **Custom shader** under
 
 OpenGL compiles `.dfx`/`.dsd` sources directly when selected. Vulkan has no
 runtime GLSL compiler, so each custom shader needs an adjacent SPIR-V pack.
-Deko3D uses an adjacent native DKSH pack, compiled with devkitPro's `uam`.
-With `glslangValidator` and `uam` installed, generate both on a PC:
+Deko3D uses an adjacent native DKSH pack, compiled with `uam`. Take the one that
+`build_all.sh` leaves in `.drasticds-nx-cache/uam-*/`: devkitPro's can make
+shaders that draw wrong pixels. With it and `glslangValidator`, generate both on
+a PC:
 
 ```sh
 python3 tools/compile_custom_shader.py "/path/to/My Shader.dfx" --uam /path/to/uam
@@ -268,11 +270,11 @@ invalid launch instead of silently substituting another filter or renderer.
 Install the devkitPro Switch toolchain and portlibs:
 
 ```sh
-pacman -S devkitA64 switch-tools libnx deko3d uam switch-sdl2 switch-sdl2_ttf \
+pacman -S devkitA64 switch-tools libnx deko3d switch-sdl2 switch-sdl2_ttf \
           switch-sdl2_image switch-curl switch-ntfs-3g \
           switch-zlib switch-libzstd switch-libexpat switch-cmake \
-          cmake ninja git python python-mako bison flex \
-          mingw-w64-ucrt-x86_64-glslang
+          cmake ninja meson git python python-mako bison flex \
+          mingw-w64-ucrt-x86_64-gcc mingw-w64-ucrt-x86_64-glslang
 ```
 
 ```text

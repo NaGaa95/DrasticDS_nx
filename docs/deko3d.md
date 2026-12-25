@@ -124,6 +124,8 @@ overlay cache.
 450 and invokes `uam` directly. It generates eleven original DFX programs plus
 the overlay/solid-color presenter. Built-in and custom display shaders use
 precompiled Maxwell code. No Vulkan device or SPIR-V interpreter is involved.
+The build makes its own `uam` (`tools/build_uam.sh`) with the fixes in
+`source/deko_compiler/uam`.
 
 The built-in Scanline filter uses the shared presenter's filter math instead
 of the legacy DFX program that produced corrupted colors on hardware. The
@@ -211,8 +213,9 @@ the next display iteration. This is fixed 2x generation, without an automatic
 high-frame-rate bypass. LSFG adds GPU work and presentation latency; Switch
 performance and image quality must be measured on the device.
 
-Building the native compiler requires Git, CMake/Ninja, Bison, Flex and Python
-with Mako. `source/deko_compiler` downloads pinned UAM and SPIRV-Cross sources
+Building the native compiler requires Git, CMake/Ninja, Meson, Bison, Flex and
+Python with Mako, and a C++ compiler for the PC. `source/deko_compiler` downloads
+pinned UAM and SPIRV-Cross sources, applies the fixes in its `uam` folder to UAM
 and builds isolated compiler symbols to avoid conflicts with Mesa. The library
 under `third_party/lsfg-deko3d` was adapted from the local NetherSX2 checkout;
 its source/license notices are preserved.
