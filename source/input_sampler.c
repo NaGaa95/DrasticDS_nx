@@ -15,6 +15,9 @@
 #include "config.h"
 #include "drastic_rotation.h"
 #include "pthr.h"
+#ifdef __SWITCH2__
+#include <switch2/services/nmouse.h>
+#endif
 
 #define INPUT_SAMPLE_INTERVAL_NS UINT64_C(1000000)
 #define DS_TOUCH ((int)UINT32_C(0x80000000))
@@ -39,6 +42,18 @@ typedef struct {
   int ready[6];
 } MotionSensors;
 
+/* What points at the screen: a USB mouse, or on the Switch 2 also a Joy-Con
+ * that is moved on a surface. */
+typedef struct {
+  int x, y; /* in 1280x720 */
+  int pressed;
+#ifdef __SWITCH2__
+  int open; /* -1: refused */
+  u64 last_sample;
+  u64 moved; /* when */
+#endif
+} MousePointer;
+
 struct DrasticInputSampler {
   DrasticInputSamplerConfig config;
   PadState pad;
@@ -53,6 +68,7 @@ struct DrasticInputSampler {
   float stylus_y;
   u64 stylus_visible_until;
   MotionSensors motion;
+  MousePointer mouse;
   int motion_stylus_calibrated;
   int motion_stylus_source;
   float motion_calibration[3][3];
@@ -304,6 +320,60 @@ static int map_buttons(const DrasticInputSampler *sampler, u64 held,
   return buttons;
 }
 
+/* Returns whether there is a pointer. */
+#ifdef __SWITCH2__
+static int read_mouse(DrasticInputSampler *sampler, int wanted, u64 *held) {
+  MousePointer *mouse = &sampler->mouse;
+  if (wanted != (mouse->open != 0)) {
+    if (mouse->open > 0) hidFinalizeNmouse();
+    memset(mouse, 0, sizeof(*mouse));
+    if (wanted) {
+      mouse->open = R_SUCCEEDED(hidInitializeNmouse(NULL, 0, 1280, 720, HidNmousePointerType_Default)) ? 1 : -1;
+      hidSetMergedNmouseSourceTypes(HidNmouseType_JoyLeft | HidNmouseType_JoyRight | HidNmouseType_StandardMouse);
+    }
+  }
+  if (mouse->open <= 0) return 0;
+
+  const u64 now = armGetSystemTick();
+  HidNmouseHandle handle;
+  HidNmouseState state = {0};
+  size_t count = 0;
+  if (R_FAILED(hidGetMergedNmouseHandle(&handle)) ||
+      R_FAILED(hidGetNmouseStates(handle, &state, 1, &count)))
+    count = 0;
+  if (count && state.sampling_number != mouse->last_sample) {
+    /* (without bit 1, the Joy-Con is in the hand) */
+    if (mouse->last_sample && (state.flags & 2) &&
+        (state.x != mouse->x || state.y != mouse->y))
+      mouse->moved = now;
+    mouse->last_sample = state.sampling_number;
+    mouse->x = state.x;
+    mouse->y = state.y;
+  }
+  /* ZL and ZR press the stylus, and nothing else, while the pointer moves. L
+   * and R are reported as the mouse's button too, but belong to the game. */
+  const u64 triggers = HidNpadButton_ZL | HidNpadButton_ZR;
+  const int in_use = (mouse->moved && armTicksToNs(now - mouse->moved) < UINT64_C(2000000000)) || mouse->pressed;
+  mouse->pressed = in_use &&
+      ((*held & triggers) || (count && (state.buttons & HidMouseButton_Left) &&
+                              !(*held & (triggers | HidNpadButton_L | HidNpadButton_R))));
+  if (in_use) *held &= ~triggers;
+  return in_use;
+}
+#else
+static int read_mouse(DrasticInputSampler *sampler, int wanted, u64 *held) {
+  (void)held;
+  HidMouseState state = {0};
+  if (!wanted || hidGetMouseStates(&state, 1) <= 0 ||
+      !(state.attributes & HidMouseAttribute_IsConnected))
+    return 0;
+  sampler->mouse.x = state.x;
+  sampler->mouse.y = state.y;
+  sampler->mouse.pressed = (state.buttons & HidMouseButton_Left) != 0;
+  return 1;
+}
+#endif
+
 static void publish_snapshot(DrasticInputSampler *sampler,
                              const DrasticInputSnapshot *snapshot,
                              u64 previous_buttons,
@@ -339,7 +409,7 @@ static void *input_thread_main(void *opaque) {
     padUpdate(&sampler->pad);
     const HidAnalogStickState left = padGetStickPos(&sampler->pad, 0);
     const HidAnalogStickState right = padGetStickPos(&sampler->pad, 1);
-    const u64 held =
+    u64 held =
         (padGetButtons(&sampler->pad) & ~(u64)RIGHT_STICK_DIRECTIONS) |
         right_stick_direction(right, previous_buttons);
     const u32 style_set = padGetStyleSet(&sampler->pad);
@@ -348,6 +418,8 @@ static void *input_thread_main(void *opaque) {
 
     InputRuntime runtime;
     read_runtime(sampler, &runtime);
+    const int mouse_connected = read_mouse(
+        sampler, runtime.gameplay_enabled && runtime.mouse_stylus, &held);
 
     uint32_t hotkeys_pressed = 0;
     u64 game_held = held;
@@ -438,13 +510,9 @@ static void *input_thread_main(void *opaque) {
     int mouse_inside = 0;
     int mouse_x = 0;
     int mouse_y = 0;
-    HidMouseState mouse = {0};
-    const int mouse_connected = runtime.gameplay_enabled &&
-        runtime.mouse_stylus && hidGetMouseStates(&mouse, 1) > 0 &&
-        (mouse.attributes & HidMouseAttribute_IsConnected);
     if (mouse_connected) {
-      const float panel_x = (float)mouse.x * runtime.panel_width / 1280.0f;
-      const float panel_y = (float)mouse.y * runtime.panel_height / 720.0f;
+      const float panel_x = (float)sampler->mouse.x * runtime.panel_width / 1280.0f;
+      const float panel_y = (float)sampler->mouse.y * runtime.panel_height / 720.0f;
       if (drastic_config_map_touch_rects(
               runtime.screens, runtime.screen_count, runtime.rotation,
               panel_x, panel_y, &mouse_x, &mouse_y)) {
@@ -467,7 +535,7 @@ static void *input_thread_main(void *opaque) {
         touch_position = (x << 16) | y;
       }
     }
-    if (!touching && mouse_inside && (mouse.buttons & HidMouseButton_Left)) {
+    if (!touching && mouse_inside && sampler->mouse.pressed) {
       touching = 1;
       touch_position = (mouse_x << 16) | mouse_y;
     }
@@ -524,6 +592,10 @@ static void *input_thread_main(void *opaque) {
     svcSleepThread(INPUT_SAMPLE_INTERVAL_NS);
   }
 
+#ifdef __SWITCH2__
+  u64 held = 0;
+  read_mouse(sampler, 0, &held);
+#endif
   if (sampler->config.update && last_update_valid &&
       (last_buttons || last_touch || last_autofire || last_enabled))
     sampler->config.update(sampler->config.user, 0, 0, 0);

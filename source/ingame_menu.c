@@ -1245,7 +1245,11 @@ static void render_audio_input(DrasticIngameMenu *menu) {
                       .on = config->motion},
     [AUDIO_STYLUS] = {.label = "Virtual stylus", .type = ROW_ADJUST,
                       .value = stylus_mode_label(config->stylus_mode)},
+#ifdef __SWITCH2__
+    [AUDIO_MOUSE] = {.label = "Joy-Con mouse stylus", .type = ROW_TOGGLE,
+#else
     [AUDIO_MOUSE] = {.label = "USB mouse stylus", .type = ROW_TOGGLE,
+#endif
                      .on = config->mouse_stylus},
     [AUDIO_BACK] = {.label = "Back"},
   };
@@ -1460,6 +1464,7 @@ enum FrameGenItem {
   FG_TARGET_FPS,
   FG_FLOW,
   FG_PERFORMANCE,
+  FG_120HZ,
   FG_MAKO_SCALER,
   FG_MAKO_SHARPNESS,
   FG_MAKO_SMAA,
@@ -1479,6 +1484,9 @@ static int build_framegen_items(enum FrameGenItem *items) {
       items[n++] = FG_TARGET_FPS;
     items[n++] = FG_FLOW;
     items[n++] = FG_PERFORMANCE;
+#ifdef __SWITCH2__
+    items[n++] = FG_120HZ;
+#endif
   }
   items[n++] = FG_MAKO_SCALER;
   if (SwitchLSFG_GetMakoScaler())
@@ -1551,6 +1559,10 @@ static void render_framegen(DrasticIngameMenu *menu) {
         rows[i] = (MenuRow){.label = "Performance mode", .type = ROW_TOGGLE,
                             .on = SwitchLSFG_GetPerformance()};
         break;
+      case FG_120HZ:
+        rows[i] = (MenuRow){.label = "120 Hz docked mode", .type = ROW_TOGGLE,
+                            .on = prefs_get_bool("Wrapper/LSFG120Hz", false)};
+        break;
       case FG_MAKO_SCALER:
         rows[i] = (MenuRow){.label = "MAKO Scaler", .type = ROW_TOGGLE,
                             .on = SwitchLSFG_GetMakoScaler(), .unavailable = !supported};
@@ -1602,7 +1614,7 @@ static void update_framegen(DrasticIngameMenu *menu, u64 pressed) {
   switch (item) {
     case FG_LSFG:
       if (!supported) {
-        set_status(menu, "Requires Deko3D or Vulkan");
+        set_status(menu, "Requires " DRASTIC_DEKO3D_NAME " or Vulkan");
       } else if (!SwitchLSFG_IsInstalled()) {
         set_status(menu, "Place Lossless.dll in sdmc:/config/lsfg/");
       } else if (!prepared) {
@@ -1633,10 +1645,16 @@ static void update_framegen(DrasticIngameMenu *menu, u64 pressed) {
       break;
     case FG_TARGET_FPS:
       if (prepared) {
+#ifdef __SWITCH2__
+        static const int targets[] = {0, 60, 90, 120};
+#else
         static const int targets[] = {0, 60};
-        const int cur = (int)SwitchLSFG_GetTargetFps();
-        const int next = (cur == 0) ? targets[1] : targets[0];
-        save_int("Wrapper/LSFGTargetFps", next);
+#endif
+        const int target_count = (int)(sizeof(targets) / sizeof(*targets));
+        int target = target_count - 1;
+        while (target > 0 && targets[target] != (int)SwitchLSFG_GetTargetFps()) target--;
+        target = (target + step + target_count) % target_count;
+        save_int("Wrapper/LSFGTargetFps", targets[target]);
         SwitchLSFG_ReloadRuntimeSettings();
         set_status(menu, "");
       }
@@ -1656,6 +1674,14 @@ static void update_framegen(DrasticIngameMenu *menu, u64 pressed) {
       if (prepared) {
         const bool next = dir ? (dir > 0) : !SwitchLSFG_GetPerformance();
         save_bool("Wrapper/LSFGPerformance", next);
+        SwitchLSFG_ReloadRuntimeSettings();
+        set_status(menu, "");
+      }
+      break;
+    case FG_120HZ:
+      if (prepared) {
+        const bool next = dir ? (dir > 0) : !prefs_get_bool("Wrapper/LSFG120Hz", false);
+        save_bool("Wrapper/LSFG120Hz", next);
         SwitchLSFG_ReloadRuntimeSettings();
         set_status(menu, "");
       }
@@ -1783,7 +1809,7 @@ static void update_main(DrasticIngameMenu *menu, u64 pressed) {
 #ifdef USE_VULKAN
     case MAIN_LSFG:
       if (!framegen_backend_supported()) {
-        set_status(menu, "Frame generation requires Deko3D or Vulkan");
+        set_status(menu, "Frame generation requires " DRASTIC_DEKO3D_NAME " or Vulkan");
       } else {
         select_page(menu, MENU_FRAMEGEN);
       }
