@@ -29,12 +29,13 @@ void fatal_error(const char *fmt, ...) {
   vsnprintf(msg, sizeof(msg), fmt, list);
   va_end(list);
 
-  /* consoleInit reclaims VI/framebuffer state and cannot safely run after the
-   * Vulkan or EGL renderer owns the display. Return directly to hbmenu
-   * instead of turning a handled runtime failure into a second exception. */
+  /* consoleInit reclaims VI/framebuffer state and cannot safely run after a
+   * renderer owns the display: the system shows the message then. */
   if (g_graphics_active) {
+    ErrorApplicationConfig config;
+    if (R_SUCCEEDED(errorApplicationCreate(&config, msg, NULL)))
+      errorApplicationShow(&config);
     svcExitProcess();
-    __builtin_unreachable();
   }
 
   PadState pad;
@@ -56,7 +57,7 @@ void fatal_error(const char *fmt, ...) {
   }
 
   consoleExit(NULL);
-  /* The failure was displayed; do not ask hbloader to convert it
-     into an opaque non-zero-exit user break. */
-  exit(0);
+  /* Not back to hbloader: it would take the code away from the threads that
+     still run. */
+  svcExitProcess();
 }
