@@ -24,6 +24,9 @@
 #include "so_util.h"
 #include "util.h"
 #include "error.h"
+#ifdef __SWITCH2__
+#include "nx2/core_memory.h"
+#endif
 
 // not in devkitA64's elf.h
 #ifndef DT_RELR
@@ -39,6 +42,7 @@ static so_module *so_list = NULL;
 
 #define SO_PAGE_SIZE 0x1000
 
+#ifndef __SWITCH2__
 _Static_assert((DRASTIC_JIT_ALIAS_CONGRUENCE &
                 (DRASTIC_JIT_ALIAS_CONGRUENCE - 1)) == 0,
                "JIT alias congruence must be a power of two");
@@ -241,6 +245,15 @@ static Result so_map_jit_range(so_module *mod, SoJitRange *range) {
   return 0;
 }
 
+static int so_reserve(so_module *mod) {
+  virtmemLock();
+  mod->load_virtbase = find_large_aligned(virtmemFindCodeMemory, mod->load_size, 0x1000);
+  mod->load_memrv = virtmemAddReservation(mod->load_virtbase, mod->load_size);
+  virtmemUnlock();
+  return mod->load_memrv != NULL;
+}
+#endif
+
 void so_flush_caches(so_module *mod) {
   armDCacheFlush(mod->load_virtbase, mod->load_size);
   armICacheInvalidate(mod->load_virtbase, mod->load_size);
@@ -251,6 +264,7 @@ void so_free_temp(so_module *mod) {
   mod->so_base = NULL;
 }
 
+#ifndef __SWITCH2__
 void so_finalize(so_module *mod) {
   Result rc = 0;
 
@@ -377,6 +391,7 @@ uint32_t so_unload(so_module *mod) {
   mod->dynstrtab = NULL;
   return 0;
 }
+#endif
 
 int so_load(so_module *mod, const char *filename, void *base, size_t max_size) {
   int res = 0;
@@ -444,12 +459,15 @@ int so_load(so_module *mod, const char *filename, void *base, size_t max_size) {
   memset(mod->load_base, 0, mod->load_size);
 
   // reserve virtual memory space for the entire LOAD zone
-  virtmemLock();
-  mod->load_virtbase = find_large_aligned(virtmemFindCodeMemory, mod->load_size, 0x1000);
-  mod->load_memrv = virtmemAddReservation(mod->load_virtbase, mod->load_size);
-  virtmemUnlock();
-
-
+#ifdef __SWITCH2__
+  const int reserved = core_memory_reserve(mod);
+#else
+  const int reserved = so_reserve(mod);
+#endif
+  if (!reserved) {
+    res = -5;
+    goto err_free_so;
+  }
 
   // copy segments to where they belong, then fix up the runtime phdrs to
   // point into the virtual address space

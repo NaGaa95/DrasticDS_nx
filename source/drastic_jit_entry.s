@@ -16,6 +16,32 @@ drastic_jit_codegen_original:
     br   x16
 .size drastic_jit_codegen_original, . - drastic_jit_codegen_original
 
+#ifdef __SWITCH2__
+// A nested block's record: the place of its offset in w8, then in x25 the
+// start of the code. The block may not be readable where it runs yet.
+.macro DRASTIC_RECORD name
+.section .text.\name, "ax", %progbits
+.align 2
+.global \name
+.type \name, %function
+\name:
+    adrp x10, drastic_jit_alias_delta
+    ldr  x10, [x10, :lo12:drastic_jit_alias_delta]
+.endm
+
+DRASTIC_RECORD drastic_jit_load_record
+    add  x10, x10, x0
+    ldur w8, [x10, #-4]
+    ret
+.size drastic_jit_load_record, . - drastic_jit_load_record
+
+DRASTIC_RECORD drastic_jit_find_record
+    add  x8, x8, x25
+    add  x8, x8, x10
+    ret
+.size drastic_jit_find_record, . - drastic_jit_find_record
+
+#else
 .section .text.drastic_jit_resolve_original, "ax", %progbits
 .align 2
 
@@ -79,3 +105,4 @@ drastic_jit_resolve_original:
 
 DRASTIC_LINK_STORE drastic_jit_primary_link_store, x23, drastic_jit_primary_link_resume
 DRASTIC_LINK_STORE drastic_jit_nested_link_store, x22, drastic_jit_nested_link_resume
+#endif

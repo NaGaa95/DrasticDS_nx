@@ -828,6 +828,8 @@ int sem_trywait_fake(void **s) {
   return -1;
 }
 
+/* The Switch 2 has its own: nx2/core_memory.c. */
+#ifndef __SWITCH2__
 #ifndef PROT_NONE
 #define PROT_NONE  0x0
 #define PROT_READ  0x1
@@ -2254,3 +2256,4 @@ void libc_memory_shutdown(void) {
   }
   mutexUnlock(&g_ashmem_lock);
 }
+#endif

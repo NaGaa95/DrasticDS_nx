@@ -7,14 +7,19 @@ $(error "Please set DEVKITPRO in your environment. export DEVKITPRO=<path to>/de
 endif
 
 TOPDIR ?= $(CURDIR)
+# SWITCH2=1 builds for the Switch 2 (kaiHEN), with libounce and Drako3D.
+ifeq ($(SWITCH2),1)
+include $(DEVKITPRO)/libounce/switch2_rules
+else
 include $(DEVKITPRO)/libnx/switch_rules
+endif
 
 #---------------------------------------------------------------------------------
-TARGET		:=	$(notdir $(CURDIR))
+TARGET		:=	$(if $(filter 1,$(SWITCH2)),DrasticDS_nx2,DrasticDS_nx)
 APP_TITLE	:=	Drastic DS
 APP_AUTHOR	:=	naga
 APP_VERSION	:=	1.3.2
-BUILD		:=	build
+BUILD		:=	$(if $(filter 1,$(SWITCH2)),build-switch2,build)
 SOURCES		:=	source source/hooks source/switch
 DATA		:=	data
 INCLUDES	:=	source source/switch
@@ -29,8 +34,16 @@ LIBUSBHSFS_INCLUDE ?= $(STORAGE_BUILD)/_deps/libusbhsfs-src/include
 MESA_SDK ?= $(TOPDIR)/../mesa-switch-unified-sdk
 DEKO_DEPS ?= $(TOPDIR)/.drasticds-nx-cache/deko-deps
 DEKO_LIBS := $(DEKO_DEPS)/lsfg/liblsfg.a \
-			 $(DEKO_DEPS)/lsfg/liblsfg_spirv_cross.a \
-			 $(DEKO_DEPS)/uam-generated/uam_isolated.o
+			 $(DEKO_DEPS)/lsfg/liblsfg_spirv_cross.a
+ifeq ($(SWITCH2),1)
+DEKO_LIBS += $(DEKO_DEPS)/libuam_bridge.a $(MESA_SDK)/lib/libuam2rt.a
+SOURCES += source/nx2
+INCLUDES += source/nx2 source/nx2/drako3d
+# Neither CPU faults nor SaltyNX reach a program on the Switch 2.
+EXCLUDED := crash.c exc_entry.s saltynx.cpp
+else
+DEKO_LIBS += $(DEKO_DEPS)/uam-generated/uam_isolated.o
+endif
 INCLUDES += third_party/lsfg-deko3d/include $(DEKO_DEPS)/lsfg/include
 RCHEEVOS := third_party/rcheevos
 SOURCES += $(RCHEEVOS)/src $(RCHEEVOS)/src/rapi $(RCHEEVOS)/src/rcheevos $(RCHEEVOS)/src/rhash
@@ -39,7 +52,11 @@ INCLUDES += $(RCHEEVOS)/include $(RCHEEVOS)/src
 #---------------------------------------------------------------------------------
 # options for code generation
 #---------------------------------------------------------------------------------
+ifeq ($(SWITCH2),1)
+ARCH	:=	$(SWITCH2_CPU) -mtp=soft -fPIE
+else
 ARCH	:=	-march=armv8-a+crc+crypto -mtune=cortex-a57 -mtp=soft -fPIE
+endif
 # -flto=auto can miss cores: it finds one on an ARM PC
 LTO_JOBS ?= $(or $(shell nproc 2>/dev/null),auto)
 OPTIMIZATION := -O3 -flto=$(LTO_JOBS)
@@ -75,12 +92,19 @@ CFLAGS	+=	$(INCLUDE)
 CXXFLAGS	:= $(CFLAGS) -Wno-missing-field-initializers -std=gnu++20
 
 ASFLAGS	:=	$(ARCH)
-LDFLAGS	=	-specs=$(DEVKITPRO)/libnx/switch.specs $(ARCH) $(OPTIMIZATION) -Wl,-Map,$(notdir $*.map) \
+LDFLAGS	=	-specs=$(LIBNX)/switch.specs $(ARCH) $(OPTIMIZATION) -Wl,-Map,$(notdir $*.map) \
 			-Wl,--gc-sections -Wl,--build-id=sha1
 
-STORAGE_LIBS := $(STORAGE_BUILD)/_deps/libsmb2-build/lib/libsmb2.a \
-				$(STORAGE_BUILD)/_deps/libusbhsfs-build/liblibusbhsfs.a \
+STORAGE_LIBS := $(STORAGE_BUILD)/_deps/libsmb2-build/lib/libsmb2.a
+ifeq ($(SWITCH2),1)
+# (nx2_platform.h)
+LDFLAGS += -Wl,--wrap=hidInitializeKeyboard -Wl,--wrap=hidInitializeMouse \
+			-Wl,--wrap=hidInitializeTouchScreen -Wl,--wrap=__syscall_thread_create \
+			-Wl,--wrap=smGetServiceWrapper
+else
+STORAGE_LIBS += $(STORAGE_BUILD)/_deps/libusbhsfs-build/liblibusbhsfs.a \
 				$(PORTLIBS)/lib/libntfs-3g.a
+endif
 
 # nx supplies audren, HID, applet, and filesystem services. DraStic's OpenSL ES
 # ABI is implemented directly by the audren-backed source/opensles.c layer.
@@ -88,6 +112,14 @@ STORAGE_LIBS := $(STORAGE_BUILD)/_deps/libsmb2-build/lib/libsmb2.a \
 # same loaderless NVK archive directly. Keep the complete static dependency set
 # in one rescan group so both runtime paths resolve from a single executable.
 LIBDIRS	:= $(MESA_SDK) $(PORTLIBS) $(LIBNX)
+ifeq ($(SWITCH2),1)
+# (the Switch 2 Mesa SDK's libEGL.a is a linker script for all of Mesa)
+LIBS	:= -pthread -Wl,--start-group $(STORAGE_LIBS) $(DEKO_LIBS) -lminizip -lcurl \
+		$(MESA_SDK)/lib/libEGL.a \
+		-lSDL2_image -lSDL2 -lfreetype -lharfbuzz -lpng16 -ljpeg -lwebp -lbz2 \
+		-lexpat -lzstd -lz -ldrako3d -lkaihen -lnx -lstdc++ -lm \
+		-Wl,--end-group
+else
 LIBS	:= -Wl,-u,vk_icdGetInstanceProcAddr \
 		-Wl,-u,vk_icdNegotiateLoaderICDInterfaceVersion -pthread \
 		-Wl,--start-group $(STORAGE_LIBS) $(DEKO_LIBS) -lminizip -lcurl \
@@ -97,6 +129,7 @@ LIBS	:= -Wl,-u,vk_icdGetInstanceProcAddr \
 		`$(PREFIX)pkg-config --libs SDL2_image freetype2` \
 		-lelf -lexpat -lzstd -lz -ldeko3d -lnx -lstdc++ -lm \
 		-Wl,--end-group
+endif
 
 #---------------------------------------------------------------------------------
 ifneq ($(BUILD),$(notdir $(CURDIR)))
@@ -111,9 +144,9 @@ export VPATH	:=	$(foreach dir,$(SOURCES),$(call absolute_or_local,$(dir))) \
 
 export DEPSDIR	:=	$(CURDIR)/$(BUILD)
 
-CFILES		:=	$(foreach dir,$(SOURCES),$(notdir $(wildcard $(dir)/*.c)))
-CPPFILES	:=	$(foreach dir,$(SOURCES),$(notdir $(wildcard $(dir)/*.cpp)))
-SFILES		:=	$(foreach dir,$(SOURCES),$(notdir $(wildcard $(dir)/*.s)))
+CFILES		:=	$(filter-out $(EXCLUDED),$(foreach dir,$(SOURCES),$(notdir $(wildcard $(dir)/*.c))))
+CPPFILES	:=	$(filter-out $(EXCLUDED),$(foreach dir,$(SOURCES),$(notdir $(wildcard $(dir)/*.cpp))))
+SFILES		:=	$(filter-out $(EXCLUDED),$(foreach dir,$(SOURCES),$(notdir $(wildcard $(dir)/*.s))))
 BINFILES	:=	$(foreach dir,$(DATA),$(notdir $(wildcard $(dir)/*.*)))
 
 #---------------------------------------------------------------------------------
@@ -170,7 +203,7 @@ $(BUILD):
 #---------------------------------------------------------------------------------
 clean:
 	@echo clean ...
-	@rm -fr $(BUILD) $(TARGET).nro $(TARGET).nacp $(TARGET).elf DrasticDS.nro
+	@rm -fr $(BUILD) $(TARGET).nro $(TARGET).nacp $(TARGET).elf $(if $(filter 1,$(SWITCH2)),DrasticDS-NX2.nro,DrasticDS.nro)
 	@rm -f *.o
 
 #---------------------------------------------------------------------------------
@@ -190,6 +223,9 @@ endif
 
 # Relink when the prebuilt storage archives change, not only on source edits.
 $(OUTPUT).elf	:	$(OFILES) $(STORAGE_LIBS) $(DEKO_LIBS)
+
+# Its -Wl,--wrap functions have to stay outside LTO.
+nx2_platform.o	:	CFLAGS += -fno-lto
 
 $(OFILES_SRC)	: $(HFILES_BIN)
 

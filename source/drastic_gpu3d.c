@@ -5,6 +5,11 @@
 #include <string.h>
 
 #include "core_patch.h"
+#ifdef __SWITCH2__
+#include "nx2/core_memory.h"
+#else
+static void core_video_memory_changed(const void *start, size_t size) { (void)start; (void)size; }
+#endif
 
 /* r2.6.0.4a build 109. The emulated machine: */
 enum {
@@ -892,9 +897,11 @@ static uint32_t split_captured_line(uint8_t *engine, uint32_t line, unsigned ban
   memcpy(saved_row, row, sizeof(saved_row));
   for (unsigned i = 0; i < 3; i++) {
     for (unsigned x = 0; x < GPU3D_WIDTH; x++) row[x] = passes[i].color;
+    core_video_memory_changed(row, sizeof(saved_row));
     draw_layer(engine, line, passes[i].layer, saved);
   }
   memcpy(row, saved_row, sizeof(saved_row));
+  core_video_memory_changed(row, sizeof(saved_row));
   return GPU3D_LINE_LAYERS | GPU3D_LINE_CAPTURE | bank << GPU3D_LINE_BANK_SHIFT;
 }
 

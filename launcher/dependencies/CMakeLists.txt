@@ -20,6 +20,11 @@ FetchContent_MakeAvailable(libsmb2)
 target_compile_options(smb2 PRIVATE -UNEED_READV -UNEED_WRITEV)
 target_compile_definitions(smb2 PRIVATE AES128_ECB_encrypt=smb2_AES128_ECB_encrypt)
 
+# The Switch 2 has no USB drives (source/nx2/usbhsfs.h).
+if(NINTENDO_SWITCH2)
+  return()
+endif()
+
 # Enable NTFS on its own: USBHSFS_GPL would also pull in EXT2/3/4.
 set(USBHSFS_GPL OFF CACHE BOOL "" FORCE)
 set(USBHSFS_NTFS ON CACHE BOOL "" FORCE)

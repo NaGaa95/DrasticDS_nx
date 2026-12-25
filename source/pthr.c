@@ -195,7 +195,7 @@ static int      emulation_core = 0;
 static unsigned hot_mask   = 0x1;   // all cores used for heavy emulation
 static unsigned work_mask  = 0x1;   // hot_mask minus the emulation core
 static int      bg_core    = -1;    // dedicated background core, or -1 = share work pool
-static int      work_list[4];       // hot cores excluding emulation_core
+static int      work_list[8];       // hot cores excluding emulation_core
 static int      work_count = 0;
 static unsigned work_rr = 0, bg_rr = 0;
 
@@ -205,8 +205,8 @@ static void core_init_once(void) {
   u64 mask = 0;
   if (R_FAILED(svcGetInfo(&mask, InfoType_CoreMask, CUR_PROCESS_HANDLE, 0)) || mask == 0)
     mask = 0x7; // fallback: cores 0,1,2 (typical app allotment)
-  int core_list[4];
-  for (int c = 0; c < 4; c++)
+  int core_list[8];
+  for (int c = 0; c < 8; c++)
     if (mask & (1u << c))
       core_list[core_count++] = c;
 

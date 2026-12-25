@@ -7,6 +7,10 @@
 
 #include "drastic_jit.h"
 #include "libc_shim.h"
+#ifdef __SWITCH2__
+#include "core_patch.h"
+#include "nx2/core_memory.h"
+#endif
 
 #define DRASTIC_CODEGEN_OFFSET 0x0009558cu
 #define DRASTIC_CODEGEN_RESUME (DRASTIC_CODEGEN_OFFSET + 0x10u)
@@ -19,18 +23,20 @@
 #define DRASTIC_NESTED_LINK_RESUME  0x00037bc0u
 #define DRASTIC_NESTED_VENEER       0x000362a8u
 #define DRASTIC_JIT_MANAGER    0x01420000u
-#define DRASTIC_JIT_SIZE       0x01300000u
 #define DRASTIC_CORE_BASE_SLOT 8328u
 #define DRASTIC_DEFERRED_DIRTY_MAX 64u
 
 uintptr_t drastic_jit_codegen_resume;
-uintptr_t drastic_jit_resolve_resume;
-uintptr_t drastic_jit_primary_link_resume;
-uintptr_t drastic_jit_nested_link_resume;
 intptr_t drastic_jit_alias_delta;
 
 extern void *drastic_jit_codegen_original(void *block, void *core,
                                           uint32_t pc, uint32_t mode);
+
+#ifndef __SWITCH2__
+uintptr_t drastic_jit_resolve_resume;
+uintptr_t drastic_jit_primary_link_resume;
+uintptr_t drastic_jit_nested_link_resume;
+
 extern void drastic_jit_resolve_original(void *core);
 
 typedef struct {
@@ -54,6 +60,7 @@ _Static_assert(offsetof(PendingJitPublish, dirty) == 112,
                "JIT link hook dirty-list offset changed");
 _Static_assert(offsetof(PendingJitPublish, dirty_overflow) == 624,
                "JIT link hook overflow offset changed");
+#endif
 
 static const uint32_t g_arena_bounds[6][2] = {
     {0x00000000u, 0x01000000u},
@@ -68,11 +75,15 @@ static int make_manager_writable(uintptr_t executable_base,
                                  uintptr_t manager, uintptr_t cursor[6],
                                  uintptr_t *writable_base_out) {
   uintptr_t writable_base = 0;
+#ifdef __SWITCH2__
+  writable_base = (uintptr_t)core_code_writable((const void *)executable_base);
+#else
   if (!writable_base_out ||
       !jit_redirect_to_writable(executable_base, &writable_base) ||
       writable_base == executable_base) {
     return 0;
   }
+#endif
 
   for (unsigned i = 0; i < 6; i++) {
     const uintptr_t value = ((const uintptr_t *)manager)[i];
@@ -110,6 +121,35 @@ static int restore_manager_executable(uintptr_t executable_base,
   return 1;
 }
 
+#ifdef __SWITCH2__
+/* The core measures three 32-bit offsets from where the code runs to its
+ * copy: the block's to its record, and the record's to the block and its
+ * table. */
+static void correct_offsets(uintptr_t writable_base, uintptr_t writable_entry,
+                            intptr_t alias_delta) {
+  const uint32_t excess = (uint32_t)alias_delta;
+  uint32_t *record_offset = (uint32_t *)(writable_entry - 4);
+  *record_offset -= excess;
+  uint32_t *record = (uint32_t *)(writable_base + *record_offset);
+  record[2] -= excess;
+  record[5] -= excess;
+}
+
+static int defer_completed_block(const uintptr_t before[6],
+                                 const uintptr_t after[6]) {
+  for (unsigned forward = 0; forward < 6; forward += 2) {
+    const unsigned backward = forward + 1;
+    if (after[forward] < before[forward] ||
+        after[backward] > before[backward])
+      return 0;
+    core_code_changed((const void *)before[forward],
+                      after[forward] - before[forward]);
+    core_code_changed((const void *)after[backward],
+                      before[backward] - after[backward]);
+  }
+  return 1;
+}
+#else
 static int defer_completed_block(const uintptr_t before[6],
                                  const uintptr_t after[6]) {
   PendingJitPublish *pending = &g_pending_publish;
@@ -191,6 +231,7 @@ void drastic_jit_resolve_hook(void *core) {
 
   memset(pending, 0, sizeof(*pending));
 }
+#endif
 
 __attribute__((noinline))
 void *drastic_jit_codegen_hook(void *block, void *core, uint32_t pc,
@@ -234,9 +275,27 @@ void *drastic_jit_codegen_hook(void *block, void *core, uint32_t pc,
       entry - writable_base >= DRASTIC_JIT_SIZE) {
     diagAbortWithResult(MAKERESULT(Module_Libnx, LibnxError_BadInput));
   }
+#ifdef __SWITCH2__
+  correct_offsets(writable_base, entry, alias_delta);
+#endif
   return (void *)(base + (entry - writable_base));
 }
 
+#ifdef __SWITCH2__
+int drastic_jit_install(so_module *mod) {
+  static const uint32_t prologue[4] = {
+      0xa9ba6ffcu, 0xa90167fau, 0xa9025ff8u, 0xa90357f6u,
+  };
+  if (memcmp((const char *)mod->load_base + DRASTIC_CODEGEN_OFFSET, prologue,
+             sizeof(prologue)) != 0 ||
+      !core_patch_function(DRASTIC_CODEGEN_OFFSET, prologue[0],
+                           (void *)drastic_jit_codegen_hook))
+    return 0;
+  drastic_jit_codegen_resume = (uintptr_t)mod->load_virtbase +
+                               DRASTIC_CODEGEN_RESUME;
+  return core_blocks_install();
+}
+#else
 static uint32_t branch_to(uintptr_t from, uintptr_t to) {
   return 0x14000000u |
          ((uint32_t)(((intptr_t)to - (intptr_t)from) >> 2) & 0x03ffffffu);
@@ -363,3 +422,4 @@ int drastic_jit_install(so_module *mod) {
                                    DRASTIC_NESTED_LINK_RESUME;
   return 1;
 }
+#endif

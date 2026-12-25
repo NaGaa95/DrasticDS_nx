@@ -42,15 +42,16 @@
 #include "so_util.h"
 #include "switch/SwitchStorageBridge.h"
 #include "util.h"
+#ifdef __SWITCH2__
+#include <kaihen.h>
+#include <malloc.h>
+#include "nx2/core_memory.h"
+#include "nx2/nx2_platform.h"
+#endif
 
 static void *heap_so_base;
 static size_t heap_so_limit;
 so_module emu_mod;
-
-/* r2.6.0.4a stores its ARM7/ARM9 native code cache at BSS + 0x92000.
- * The three adjacent areas it marks RWX are 16 MiB, 1 MiB and 2 MiB. */
-#define DRASTIC_JIT_OFFSET 0x001de000u
-#define DRASTIC_JIT_SIZE   0x01300000u
 
 static int configure_core_jit(so_module *mod) {
   /* Fingerprint the cache setup routine before relying on fixed offsets.
@@ -61,11 +62,24 @@ static int configure_core_jit(so_module *mod) {
       memcmp((const char *)mod->load_base + fingerprint,
              expected, sizeof(expected)) != 0)
     return 0;
+#ifdef __SWITCH2__
+  if (!core_memory_install())
+#else
   if (!so_add_jit_range(mod, DRASTIC_JIT_OFFSET, DRASTIC_JIT_SIZE))
+#endif
     return 0;
   return drastic_jit_install(mod);
 }
 
+#ifdef __SWITCH2__
+static void reserve_core_memory(void) {
+  heap_so_limit = (size_t)SO_REGION_MB * 1024 * 1024;
+  heap_so_base = memalign(LARGE_PAGE, heap_so_limit);
+  if (!heap_so_base)
+    fatal_error("Not enough memory.\n\n"
+                "Launch hbmenu over an installed game.");
+}
+#else
 u32 __nx_nv_transfermem_size = 16 * 1024 * 1024;
 
 void __libnx_initheap(void) {
@@ -99,6 +113,15 @@ void __libnx_initheap(void) {
   heap_so_base = (void *)ALIGN_MEM((uintptr_t)fake_heap_end, 0x1000);
   heap_so_limit = (char *)address + size - (char *)heap_so_base;
 }
+
+static void reserve_core_memory(void) {
+  extern char *fake_heap_start;
+  const size_t heap_mb = ((char *)heap_so_base - fake_heap_start) / (1024 * 1024);
+  if (heap_mb < 384)
+    fatal_error("Not enough memory (%u MiB).\n\n"
+                "Launch hbmenu over an installed game.", (unsigned)heap_mb);
+}
+#endif
 
 typedef unsigned char jboolean;
 typedef long long jlong;
@@ -307,13 +330,48 @@ static void validate_inputs(const DrasticRuntimeConfig *config) {
 }
 
 static void check_jit_services(void) {
+#ifdef __SWITCH2__
+  Service ro;
+  if (R_FAILED(kaihenGetRoSession(&ro)))
+    fatal_error("kaiHEN's JIT service is unavailable.\n\n"
+                "Start Drastic from the homebrew menu.");
+#else
   if (!envIsSyscallHinted(0x77) || !envIsSyscallHinted(0x78) ||
       !envIsSyscallHinted(0x73) ||
       envGetOwnProcessHandle() == INVALID_HANDLE)
     fatal_error("The required JIT syscalls are unavailable.\n\n"
                 "Launch hbmenu over an installed game, then start Drastic.");
+#endif
 }
 
+/* While a game runs, on the Switch only with Deko3D. */
+static bool follows_panel_size(void) {
+#ifdef __SWITCH2__
+  return true;
+#else
+  return drastic_renderer_is_deko3d();
+#endif
+}
+
+#ifdef __SWITCH2__
+/* Returns whether the size of the picture changed. */
+static bool update_panel_size(void) {
+  if (!nx2DisplayUpdate()) return false;
+  u32 width, height;
+  nx2DisplaySize(&width, &height);
+  panel_width = screen_width = (int)width;
+  panel_height = screen_height = (int)height;
+  return true;
+}
+
+static void select_panel_size(void) {
+  u32 width, height;
+  nx2DisplayInit();
+  nx2DisplaySize(&width, &height);
+  panel_width = screen_width = (int)width;
+  panel_height = screen_height = (int)height;
+}
+#else
 /* Returns whether the console was docked or taken out of the dock. */
 static bool update_panel_size(void) {
   const bool docked = appletGetOperationMode() == AppletOperationMode_Console;
@@ -337,6 +395,7 @@ static void select_panel_size(void) {
     fatal_error("Could not configure the %dx%d display surface.",
                 panel_width, panel_height);
 }
+#endif
 
 enum {
   DS_UP = 1,
@@ -904,7 +963,7 @@ static void applet_lifecycle_hook(AppletHookType hook, void *parameter) {
 int main(void) {
   cpu_boost(1);
   saltynx_start();
-  bool cpu_boost_active = true;
+  bool starting = true;
   setup_directories();
   prefs_init(PREFS_PATH);
   const char *configured_renderer =
@@ -921,9 +980,11 @@ int main(void) {
     unsetenv("MESA_SWITCH_GL_DRIVER");
     unsetenv("MESA_LOADER_DRIVER_OVERRIDE");
   }
+#ifndef __SWITCH2__
   /* Drastic builds mirrored ARM7/ARM9 address-space views from Android ashmem.
    * The Switch shim provides those aliases and the lazy 4 GiB fastmem window. */
   fastmem_set_mode(FASTMEM_MODE_ON);
+#endif
   load_bindings();
 
   DrasticRuntimeConfig runtime;
@@ -943,11 +1004,7 @@ int main(void) {
   check_jit_services();
   select_panel_size();
 
-  extern char *fake_heap_start;
-  const size_t heap_mb = ((char *)heap_so_base - fake_heap_start) / (1024 * 1024);
-  if (heap_mb < 384)
-    fatal_error("Not enough memory (%u MiB).\n\n"
-                "Launch hbmenu over an installed game.", (unsigned)heap_mb);
+  reserve_core_memory();
 
   if (so_load(&emu_mod, runtime.core_path, heap_so_base, heap_so_limit) < 0)
     fatal_error("Could not load Drastic core:\n%s", runtime.core_path);
@@ -1132,8 +1189,10 @@ int main(void) {
       svcSleepThread(16 * 1000 * 1000LL);
       continue;
     }
-    if (drastic_renderer_is_deko3d() && update_panel_size()) {
-      drastic_deko_renderer_resize();
+    if (follows_panel_size() && update_panel_size()) {
+      if (!drastic_renderer_resize())
+        fatal_error("Could not change the size of the %s picture.",
+                    drastic_renderer_backend_name());
       drastic_config_calculate_layout(&runtime, panel_width, panel_height);
     }
     if (lifecycle.resumed) {
@@ -1195,9 +1254,9 @@ int main(void) {
     update_runtime_hud(&hud, &runtime, &controls, 1);
     drastic_renderer_present(&runtime, core.renderFrame, fake_env, clazz,
                              overlay_frame(), true);
-    if (cpu_boost_active) {
+    if (starting) {
+      starting = false;
       cpu_boost(0);
-      cpu_boost_active = false;
     }
     if (!persisted_cheats_applied) {
       core.pauseSystem(fake_env, clazz, 1);
@@ -1214,7 +1273,7 @@ int main(void) {
     appletUnhook(&lifecycle_cookie);
     appletSetFocusHandlingMode(AppletFocusHandlingMode_SuspendHomeSleep);
   }
-  if (cpu_boost_active) cpu_boost(0);
+  cpu_boost(0);
   if (boot_frames == 0 &&
       __atomic_load_n(&game.finished, __ATOMIC_ACQUIRE) && !game.result)
     fatal_error("Drastic could not start:\n%s", runtime.rom_path);
@@ -1248,8 +1307,12 @@ int main(void) {
   saltynx_stop();
   switchStorageShutdown();
   pthr_return_to_main_core();
+#ifdef __SWITCH2__
+  nx2ExitReleaseLockLast();
+#else
   appletUnlockExit();
   extern void NX_NORETURN __libnx_exit(int rc);
   __libnx_exit(0);
+#endif
   return 0;
 }
