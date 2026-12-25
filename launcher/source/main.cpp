@@ -34,7 +34,11 @@
 #include <fcntl.h>
 
 #include "griddb.h"
+#ifdef __SWITCH2__
+#include "nx2_platform.h"
+#else
 #include "forwarder.h"
+#endif
 #include "launcher_update.h"
 #include "localization.h"
 #include "retroachievements.h"
@@ -71,6 +75,20 @@ static const char *BUNDLED_SHADERS_DIR=
     "sdmc:/switch/drastic/shaders/Bundled";
 static const char *LSFG_DIR   = "sdmc:/switch/drastic/lsfg";
 static const char *EMU_HOST_DIR = "sdmc:/switch/drastic/.emu";
+// One SD card serves both consoles: what the two builds don't share has a name of its own.
+#ifdef __SWITCH2__
+#define BUILD_SUFFIX "_nx2"
+static const char *EMU_NRO_SRC = "romfs:/emu/DrasticDS_nx2.nro";
+static const char *EMU_NRO_NAME = "DrasticDS_nx2.nro";
+static const char *INSTALLED_RELEASE_TAG_KEY = "Wrapper/InstalledReleaseTagNX2";
+#define NATIVE_SHADER_PACK ".nxdk2"
+#else
+#define BUILD_SUFFIX ""
+static const char *EMU_NRO_SRC = "romfs:/emu/DrasticDS_nx.nro";
+static const char *EMU_NRO_NAME = "DrasticDS_nx.nro";
+static const char *INSTALLED_RELEASE_TAG_KEY = "Wrapper/InstalledReleaseTag";
+#define NATIVE_SHADER_PACK ".nxdk"
+#endif
 static const char *LSFG_DLL_FILE =
     "sdmc:/switch/drastic/lsfg/Lossless.dll";
 // The folder homebrew with frame generation share: looked in first
@@ -561,10 +579,19 @@ static const Choice C_gpu3d[]    = { {"Off","0"}, {"2x (512x384)","2"}, {"3x (76
 static const Choice C_backgroundFit[] = { {"Contain","contain"}, {"Fill","fill"}, {"Stretch","stretch"} };
 static const Choice C_lsfgMode[] = { {"Adaptive","adaptive"}, {"Fixed","fixed"} };
 static const Choice C_lsfgMult[] = { {"2x","2"}, {"3x","3"}, {"4x","4"} };
+#ifdef __SWITCH2__
+static const Choice C_lsfgTarget[] = { {"Auto","0"}, {"60 FPS","60"}, {"90 FPS","90"}, {"120 FPS","120"} };
+static const Choice C_lsfgFlow[] = { {"Quarter","0.25"},
+                                     {"Half (recommended)","0.5"},
+                                     {"Full","1"} };
+#define LSFG_DEFAULT_FLOW "0.5"
+#else
 static const Choice C_lsfgTarget[] = { {"Auto","0"}, {"60 FPS","60"} };
 static const Choice C_lsfgFlow[] = { {"Quarter (recommended)","0.25"},
                                      {"Half","0.5"},
                                      {"Full","1"} };
+#define LSFG_DEFAULT_FLOW "0.25"
+#endif
 static const Choice C_layout[]   = { {"Vertical","vertical"}, {"Horizontal","horizontal"},
                                      {"Top screen only","top"}, {"Touch screen only","bottom"},
                                      {"Hybrid (top large)","hybrid_top"}, {"Hybrid (touch large)","hybrid_bottom"},
@@ -656,9 +683,13 @@ static const Opt S_framegen[] = {
   O_CHOICEG("Multiplier", "Wrapper/LSFGMultiplier", C_lsfgMult, "2", "Wrapper/LSFGEnabled", "false"),
   O_CHOICEG("Adaptive target", "Wrapper/LSFGTargetFps", C_lsfgTarget, "0", "Wrapper/LSFGEnabled", "false"),
   O_CHOICEG("Flow resolution", "Wrapper/LSFGFlowScale", C_lsfgFlow,
-            "0.25", "Wrapper/LSFGEnabled", "false"),
+            LSFG_DEFAULT_FLOW, "Wrapper/LSFGEnabled", "false"),
   O_CHOICEG("Performance mode", "Wrapper/LSFGPerformance", C_bool,
             "true", "Wrapper/LSFGEnabled", "false"),
+#ifdef __SWITCH2__
+  O_CHOICEG("120 Hz docked mode", "Wrapper/LSFG120Hz", C_bool,
+            "false", "Wrapper/LSFGEnabled", "false"),
+#endif
   O_CHOICE("MAKO Scaler", "Wrapper/MakoScaler", C_bool, "false"),
   O_RANGEG("MAKO Scaler sharpness", "Wrapper/MakoScalerSharpness", 0, 100, 5, "50",
            "Wrapper/MakoScaler", "false"),
@@ -716,7 +747,11 @@ static const Opt S_controller[] = {
   O_RANGEG("Stick cursor speed",  "Wrapper/AnalogStylusSpeed", 1, 20, 1, "8", "Wrapper/StylusMode", "=stick"),
   O_RANGEG("Motion sensitivity",  "Wrapper/MotionStylusSensitivity", 1, 20, 1, "10", "Wrapper/StylusMode", "=motion"),
   O_HOTKEYG("Recenter motion stylus", "Wrapper/HotkeyMotionStylusRecenter", "L+R+StickR", "Wrapper/StylusMode", "=motion"),
+#ifdef __SWITCH2__
+  O_CHOICE("Joy-Con mouse stylus", "Wrapper/MouseStylus", C_bool, "true"),
+#else
   O_CHOICE("USB mouse stylus",    "Wrapper/MouseStylus", C_bool, "true"),
+#endif
   O_HOTKEY("In-game menu",        "Wrapper/HotkeyMenu", "L+R+Plus"),
   O_HOTKEY("Fast-forward hotkey", "Wrapper/HotkeyFastForward", "ZR"),
   O_CHOICE("Fast-forward mode",   "Wrapper/FastForwardMode", C_hotkeyMode, "hold"),
@@ -756,6 +791,9 @@ static const Opt S_launcher[] = {
   O_CHOICE("Show custom settings badges", "Wrapper/ShowCustomSettingsBadges", C_bool, "true"),
   O_CHOICE("UI animations",     "Wrapper/UiAnimations",   C_bool,          "true"),
   O_CHOICE("Sound effects",     "Wrapper/UiSounds",       C_bool,          "true"),
+#ifdef __SWITCH2__
+  O_CHOICE("Joy-Con mouse",     "Wrapper/JoyConMouse",    C_bool,          "true"),
+#endif
   O_CHOICE("Check updates at boot", "Wrapper/CheckUpdatesAtBoot", C_bool,   "true"),
 };
 struct Screen { const char *title; const Opt *opts; int n; bool binds; };
@@ -826,10 +864,19 @@ static const SettingHelpEntry SETTING_HELP[] = {
    "Adaptive dynamically adjusts generated frames up to the display refresh rate and skips interpolation at native rate. Fixed applies a constant 2x-4x multiplier."},
   {"Wrapper/LSFGMultiplier", "Frame generation",
    "Total output frame multiplier used in Fixed mode (2x, 3x, or 4x). Higher multipliers generate more intermediate frames and require more GPU time."},
+#ifdef __SWITCH2__
+  {"Wrapper/LSFGTargetFps", "Frame generation",
+   "Target output frame rate used in Adaptive mode. Auto follows the display: 120 Hz in handheld mode or with the 120 Hz docked mode, else 60 Hz."},
+  {"Wrapper/LSFGFlowScale", "Frame generation quality",
+   "Sets the resolution used for optical-flow analysis. Quarter uses the least GPU time and memory; Half keeps more motion detail and is recommended on Switch 2; Full costs the most."},
+  {"Wrapper/LSFG120Hz", "Frame generation",
+   "Docked, switches the output to 120 Hz (1440p or 1080p, the TV's 120 Hz mode) so that frame generation can lift 50/60 FPS games toward 120. It is used only while the game runs at 50/60 FPS. Off, the output stays at the TV's resolution (up to 4K at 60 Hz). Handheld always runs at 120 Hz."},
+#else
   {"Wrapper/LSFGTargetFps", "Frame generation",
    "Target output frame rate used in Adaptive mode. Auto follows the 60 Hz Switch display."},
   {"Wrapper/LSFGFlowScale", "Frame generation quality",
    "Sets the resolution used for optical-flow analysis. Half can improve motion detail but costs more GPU time and memory; Quarter is recommended on Switch."},
+#endif
   {"Wrapper/LSFGPerformance", "Frame generation performance",
    "Uses LSFG's lighter performance-oriented processing path. Disable it only when you prefer image quality and have enough GPU headroom."},
   {"Wrapper/MakoScaler", "Spatial upscaler",
@@ -854,8 +901,13 @@ static const SettingHelpEntry SETTING_HELP[] = {
   {"Wrapper/HotkeyMicrophone", "Nintendo DS microphone",
    "Feeds simulated white noise while held. This binding is intentionally inactive when External microphone is selected, because DraStic then receives the captured waveform directly."},
 
+#ifdef __SWITCH2__
+  {"Drastic/CpuThreads", "CPU performance",
+   "Sets the number of host worker threads DraStic may use. 3 is recommended; reduce it only for troubleshooting."},
+#else
   {"Drastic/CpuThreads", "CPU performance",
    "Sets the number of host worker threads DraStic may use. Switch applications have three usable CPU cores, so 3 is recommended; reduce it only for troubleshooting."},
+#endif
   {"Drastic/PreloadRoms", "Loading / memory",
    "Loads an uncompressed ROM into memory before play for fast, consistent access. Disabling it lowers memory use but can increase storage access during emulation."},
   {"Drastic/AutoTrim", "Compatibility / memory",
@@ -902,8 +954,13 @@ static const SettingHelpEntry SETTING_HELP[] = {
    "Controls how far the motion stylus travels for a given controller tilt. Recenter after changing how you hold the Switch, Joy-Con, or Pro Controller."},
   {"Wrapper/HotkeyMotionStylusRecenter", "Touch input",
    "Calibrates the current controller angle as the center of the DS touch screen. It is consumed by the wrapper while motion stylus mode is active."},
+#ifdef __SWITCH2__
+  {"Wrapper/MouseStylus", "Touch input",
+   "Lets a Joy-Con set down on a surface move a pointer on the DS touch screen. ZL or ZR presses the stylus while the pointer is in use, and screen rotation is applied automatically."},
+#else
   {"Wrapper/MouseStylus", "Touch input",
    "Lets a connected USB mouse point at the displayed DS touch screen. The left mouse button presses the stylus, and screen rotation is applied automatically."},
+#endif
   {"Wrapper/FastForwardMode", "Hotkey behavior",
    "Hold runs fast-forward only while its hotkey is held. Toggle keeps fast-forward active until the hotkey is pressed again."},
 
@@ -947,8 +1004,15 @@ static const SettingHelpEntry SETTING_HELP[] = {
    "Enables launcher transitions, moving highlights, carousel motion, and artwork crossfades."},
   {"Wrapper/UiSounds", "Launcher audio",
    "Enables navigation, confirmation, and back sound effects in the SDL launcher."},
+#ifdef __SWITCH2__
+  {"Wrapper/JoyConMouse", "Launcher input",
+   "Lets a Joy-Con set down on a surface move a cursor in the launcher. Turn it off to keep the Joy-Con's shoulder buttons for the launcher only."},
+  {"Wrapper/CheckUpdatesAtBoot", "Launcher updates",
+   "Checks GitHub for a newer DrasticDS_nx release when the launcher starts."},
+#else
   {"Wrapper/CheckUpdatesAtBoot", "Launcher updates",
    "Checks GitHub for a newer DrasticDS_nx release when the launcher starts. The check is skipped for HOME Menu game shortcuts."},
+#endif
   {"Wrapper/Pad/A", "Controller mapping", "Maps the Nintendo DS A button to a Switch controller button."},
   {"Wrapper/Pad/B", "Controller mapping", "Maps the Nintendo DS B button to a Switch controller button."},
   {"Wrapper/Pad/X", "Controller mapping", "Maps the Nintendo DS X button to a Switch controller button."},
@@ -1040,6 +1104,9 @@ static std::array<bool,2> g_libraryTriggers{};
 static std::string g_toastMessage;
 static Uint32 g_toastUntil = 0;
 static void drawPendingToast();
+#ifdef __SWITCH2__
+static void drawJoyConMouseCursor();
+#endif
 
 static bool configureLauncherOrientation(int rotation) {
   if(!g_ren || g_outputW<1 || g_outputH<1) return false;
@@ -1077,6 +1144,9 @@ static bool configureLauncherOrientation(int rotation) {
 static void presentUi() {
   drawPendingToast();
   if(!g_uiTarget){
+#ifdef __SWITCH2__
+    drawJoyConMouseCursor();
+#endif
     SDL_RenderPresent(g_ren);
     return;
   }
@@ -1093,6 +1163,10 @@ static void presentUi() {
   SDL_RenderCopyEx(g_ren,g_uiTarget,nullptr,&destination,
                    g_launcherRotation*90.0,nullptr,
                    SDL_FLIP_NONE);
+#ifdef __SWITCH2__
+  SDL_RenderSetScale(g_ren,g_uiScale,g_uiScale);
+  drawJoyConMouseCursor();
+#endif
   SDL_RenderPresent(g_ren);
   SDL_SetRenderTarget(g_ren,g_uiTarget);
   SDL_RenderSetScale(g_ren,g_uiScale,g_uiScale);
@@ -1775,7 +1849,8 @@ static bool launcherOnlyWrapperKey(const std::string &key) {
     "Wrapper/GridColumns","Wrapper/GridRows","Wrapper/ShowGameTitles",
     "Wrapper/ShowRegionFlags","Wrapper/ShowCustomSettingsBadges",
     "Wrapper/UiAnimations","Wrapper/CheckUpdatesAtBoot","Wrapper/StartPage",
-    "Wrapper/InstalledReleaseTag","Wrapper/SortMode","Wrapper/PlaySeq"
+    "Wrapper/InstalledReleaseTag","Wrapper/InstalledReleaseTagNX2","Wrapper/JoyConMouse",
+    "Wrapper/SortMode","Wrapper/PlaySeq"
   };
   return std::any_of(std::begin(keys),std::end(keys),[&](const char *candidate){return key==candidate;});
 }
@@ -2293,6 +2368,139 @@ static void wakeUi() {
   SDL_PushEvent(&wake);
 }
 static void usbStatusWake(void*){wakeUi();}
+
+#ifdef __SWITCH2__
+// --- Joy-Con mouse (Switch 2): the merged Nmouse pointer drives a cursor; a click is sent as an SDL finger.
+static constexpr SDL_FingerID JOYCON_MOUSE_FINGER=0x4A434D53;
+static constexpr Uint32 JOYCON_MOUSE_SHOWN_MS=4000;
+static constexpr int MOUSE_WIDTH=1280,MOUSE_HEIGHT=720;   // the console's screen, whichever way the launcher is turned
+static std::atomic_int g_mouseX{-1},g_mouseY{-1};
+static std::atomic<Uint32> g_mouseMovedAt{0};
+static std::atomic_bool g_mouseDown{false},g_mouseStop{false};
+static std::thread g_mouseThread;
+
+static bool joyConMouseInUse(){
+  const Uint32 movedAt=g_mouseMovedAt.load(std::memory_order_relaxed);
+  return g_mouseDown.load(std::memory_order_relaxed)||(movedAt&&SDL_GetTicks()-movedAt<JOYCON_MOUSE_SHOWN_MS);
+}
+
+static void pushJoyConMouseFinger(Uint32 type,int x,int y){
+  SDL_Event event{};
+  event.type=type;
+  event.tfinger.timestamp=SDL_GetTicks();
+  event.tfinger.touchId=JOYCON_MOUSE_FINGER;
+  event.tfinger.fingerId=JOYCON_MOUSE_FINGER;
+  event.tfinger.x=(float)x/MOUSE_WIDTH;
+  event.tfinger.y=(float)y/MOUSE_HEIGHT;
+  event.tfinger.pressure=type==SDL_FINGERUP?0.f:1.f;
+  SDL_PushEvent(&event);
+}
+
+static void joyConMouseThread(){
+  if(R_FAILED(hidInitializeNmouse(nullptr,0,MOUSE_WIDTH,MOUSE_HEIGHT,HidNmousePointerType_Default))) return;
+  hidSetMergedNmouseSourceTypes(HidNmouseType_JoyLeft|HidNmouseType_JoyRight|HidNmouseType_StandardMouse);
+  int lastX=-1,lastY=-1;
+  u64 lastSample=0;
+  Uint32 lastWake=0;
+  bool hideWakeSent=true;
+  while(!g_mouseStop.load(std::memory_order_acquire)){
+    HidNmouseHandle handle{};
+    HidNmouseState state{};
+    size_t total=0;
+    const bool present=R_SUCCEEDED(hidGetMergedNmouseHandle(&handle))&&
+                       R_SUCCEEDED(hidGetNmouseStates(handle,&state,1,&total))&&total;
+    if(present&&state.sampling_number!=lastSample){
+      lastSample=state.sampling_number;
+      const int x=std::clamp((int)state.x,0,MOUSE_WIDTH-1),y=std::clamp((int)state.y,0,MOUSE_HEIGHT-1);
+      const bool moved=lastX>=0&&(x!=lastX||y!=lastY);
+      const bool held=(state.buttons&HidMouseButton_Left)!=0;
+      const bool wasDown=g_mouseDown.load(std::memory_order_relaxed);
+      const Uint32 now=SDL_GetTicks();
+      if(moved){
+        g_mouseMovedAt.store(now?now:1,std::memory_order_relaxed);
+        hideWakeSent=false;
+      }
+      g_mouseX.store(x,std::memory_order_relaxed);
+      g_mouseY.store(y,std::memory_order_relaxed);
+      // A click counts only while the cursor shows, so a Joy-Con in hand keeps its shoulder buttons.
+      if(held&&!wasDown&&joyConMouseInUse()){
+        g_mouseDown.store(true,std::memory_order_relaxed);
+        pushJoyConMouseFinger(SDL_FINGERDOWN,x,y);
+      } else if(!held&&wasDown){
+        g_mouseDown.store(false,std::memory_order_relaxed);
+        pushJoyConMouseFinger(SDL_FINGERUP,x,y);
+      } else if(wasDown&&moved){
+        pushJoyConMouseFinger(SDL_FINGERMOTION,x,y);
+      }
+      // A static screen sleeps until an SDL event: wake it to draw the cursor where it went.
+      if(moved&&now-lastWake>=16){
+        wakeUi();
+        lastWake=now;
+      }
+      lastX=x;lastY=y;
+    }
+    // Wake once more when the cursor times out, so a static screen erases it.
+    if(!hideWakeSent&&!joyConMouseInUse()){
+      wakeUi();
+      hideWakeSent=true;
+    }
+    svcSleepThread(present?4000000ULL:50000000ULL);
+  }
+  hidFinalizeNmouse();
+}
+
+// While the cursor is in use, L/R/ZL/ZR only click.
+static int SDLCALL joyConMouseEventFilter(void*,SDL_Event *event){
+  if(!joyConMouseInUse()) return 1;
+  if((event->type==SDL_CONTROLLERBUTTONDOWN||event->type==SDL_CONTROLLERBUTTONUP)&&
+     (event->cbutton.button==SDL_CONTROLLER_BUTTON_LEFTSHOULDER||event->cbutton.button==SDL_CONTROLLER_BUTTON_RIGHTSHOULDER))
+    return 0;
+  if(event->type==SDL_CONTROLLERAXISMOTION&&
+     (event->caxis.axis==SDL_CONTROLLER_AXIS_TRIGGERLEFT||event->caxis.axis==SDL_CONTROLLER_AXIS_TRIGGERRIGHT))
+    return 0;
+  return 1;
+}
+
+static void startJoyConMouse(){
+  // Once: SDL_SetEventFilter drops the queued events, and the filter passes everything while the mouse is off.
+  static bool filterSet=false;
+  if(!filterSet){
+    SDL_SetEventFilter(joyConMouseEventFilter,nullptr);
+    filterSet=true;
+  }
+  g_mouseStop.store(false,std::memory_order_release);
+  g_mouseThread=std::thread(joyConMouseThread);
+}
+
+// Before a chainload or exit: the next program opens the Joy-Con mouse itself.
+static void stopJoyConMouse(){
+  if(!g_mouseThread.joinable()) return;
+  g_mouseStop.store(true,std::memory_order_release);
+  g_mouseThread.join();
+  g_mouseDown.store(false,std::memory_order_relaxed);
+  g_mouseMovedAt.store(0,std::memory_order_relaxed);
+  g_mouseX.store(-1,std::memory_order_relaxed);
+}
+
+// The Launcher settings' "Joy-Con mouse" option (on by default).
+static void applyJoyConMouseSetting(){
+  const bool enabled=strcmp(storeGet(g_global,"Wrapper/JoyConMouse","true"),"false")!=0;
+  if(enabled&&!g_mouseThread.joinable()) startJoyConMouse();
+  else if(!enabled) stopJoyConMouse();
+}
+
+static void drawJoyConMouseCursor(){
+  const int x=g_mouseX.load(std::memory_order_relaxed),y=g_mouseY.load(std::memory_order_relaxed);
+  if(!g_ren||x<0||!joyConMouseInUse()) return;
+  SDL_RenderSetClipRect(g_ren,nullptr);
+  const float fx=(float)x,fy=(float)y;
+  const SDL_Color edge={20,24,32,235},fill={250,252,255,255};
+  const SDL_Vertex outline[]={{{fx-1.5f,fy-2.5f},edge,{0,0}},{{fx-1.5f,fy+21.f},edge,{0,0}},{{fx+16.f,fy+15.5f},edge,{0,0}}};
+  const SDL_Vertex arrow[]={{{fx,fy},fill,{0,0}},{{fx,fy+17.f},fill,{0,0}},{{fx+12.5f,fy+13.f},fill,{0,0}}};
+  SDL_RenderGeometry(g_ren,nullptr,outline,3,nullptr,0);
+  SDL_RenderGeometry(g_ren,nullptr,arrow,3,nullptr,0);
+}
+#endif
 
 // What an earlier scan has read from a file, if that is still the same: only new files have to be opened.
 static bool recallFile(Store &metadata,const std::string &identity,Game &game) {
@@ -4120,7 +4328,7 @@ static bool parseCustomShaderInfo(const std::string &absolute,
       break;
     }
   }
-  const std::string native=absolute+".nxdk/";
+  const std::string native=absolute+NATIVE_SHADER_PACK "/";
   std::string marker;
   info.dekoReady=readSmallTextFile(native+"pack.info",marker)&&
       marker.find("format=1\n")!=std::string::npos&&
@@ -4147,7 +4355,7 @@ static void scanCustomShaderDirectory(const std::string &absolute,
     const std::string child=absolute+"/"+entry.name,childRelative=relative.empty()?entry.name:relative+"/"+entry.name;
     CustomShaderInfo shader;
     if(entry.folder){
-      if(!endsWith(entry.name,".nxvk")&&!endsWith(entry.name,".nxdk"))
+      if(!endsWith(entry.name,".nxvk")&&!endsWith(entry.name,".nxdk")&&!endsWith(entry.name,".nxdk2"))
         scanCustomShaderDirectory(child,childRelative,depth+1,shaders);
     }else if(entry.file&&endsWith(entry.name,".dfx")&&parseCustomShaderInfo(child,childRelative,shader))
       shaders.push_back(std::move(shader));
@@ -4473,7 +4681,11 @@ static const char *settingsScreenDescription(int screen) {
     case SCR_EMU: return "Controls DraStic CPU use, ROM loading, saves, the emulated clock, firmware identity, frame skipping, and fast-forward behavior.";
     case SCR_FRAMERATE: return "Controls frame skipping, fast-forward limits, and auto-fire timing. Frame skipping is a performance trade-off and can break visuals in some games.";
     case SCR_NETWORK: return "Controls optional DraStic gameplay features, Slot-2 accessories, Lua, and how in-game save data interacts with savestates or other emulators.";
+#ifdef __SWITCH2__
+    case SCR_CONTROLLER: return "Maps Nintendo DS controls, configures stick, motion, and Joy-Con mouse stylus input, and assigns unique in-game hotkey combinations.";
+#else
     case SCR_CONTROLLER: return "Maps Nintendo DS controls, configures stick, motion, and USB-mouse stylus input, and assigns unique in-game hotkey combinations.";
+#endif
     case SCR_FIRMWARE: return "Edits the user information reported by the emulated Nintendo DS firmware, including language, nickname, favorite color, and birthday.";
     default: return "Opens this group of emulator settings.";
   }
@@ -5075,7 +5287,7 @@ static bool optVisible(const Opt &o) {
   const bool fixedMode=strcmp(iniGet("Wrapper/LSFGMode","adaptive"),"fixed")==0;
   const bool makoScalerOn=strcmp(iniGet("Wrapper/MakoScaler","false"),"true")==0;
   if(!strcmp(o.key,"Wrapper/LSFGMode")||!strcmp(o.key,"Wrapper/LSFGFlowScale")||
-     !strcmp(o.key,"Wrapper/LSFGPerformance"))
+     !strcmp(o.key,"Wrapper/LSFGPerformance")||!strcmp(o.key,"Wrapper/LSFG120Hz"))
     return lsfgOn;
   if(!strcmp(o.key,"Wrapper/LSFGMultiplier")) return lsfgOn && fixedMode;
   if(!strcmp(o.key,"Wrapper/LSFGTargetFps")) return lsfgOn && !fixedMode;
@@ -5227,6 +5439,9 @@ static void launcherSettingsScreen() {
       }
     }
     uiAudioSetEnabled(strcmp(storeGet(g_global,"Wrapper/UiSounds","true"),"false")!=0);
+#ifdef __SWITCH2__
+    applyJoyConMouseSetting();
+#endif
   };
   auto finish=[&](){ if(changed) storeSave(g_global,LAUNCHER_INI); };
   const SettingsPage open;
@@ -5307,7 +5522,7 @@ static std::string installedReleaseTag() {
 #if defined(DRASTIC_NX_UPDATE_TEST)
   return built;
 #else
-  const std::string stored=storeGet(g_global,"Wrapper/InstalledReleaseTag","");
+  const std::string stored=storeGet(g_global,INSTALLED_RELEASE_TAG_KEY,"");
   if(stored.empty()) return built;
   return LauncherUpdate_IsNewer(stored,built)?stored:built;
 #endif
@@ -5383,7 +5598,7 @@ static void runUpdateScreen() {
         g_romfsReady=true;
     }
     if(snapshot.state==LauncherUpdateState::Installed&&!installedSaved){
-      storeSet(g_global,"Wrapper/InstalledReleaseTag",snapshot.release.tag.c_str());
+      storeSet(g_global,INSTALLED_RELEASE_TAG_KEY,snapshot.release.tag.c_str());
       storeSave(g_global,LAUNCHER_INI);
       g_updateNoticeTag.clear();
       installedSaved=true;
@@ -5573,7 +5788,11 @@ static void libraryStorageScreen() {
     if(index==FOLDERS){
       const size_t folders=loadGameSources().size();
       item.value=std::to_string(folders)+" "+tr(folders==1?"folder":"folders");
+#ifdef __SWITCH2__
+    } else if(index==FILES) item.value="SD / SMB";
+#else
     } else if(index==FILES) item.value="SD / USB / SMB";
+#endif
     else if(index==SHARES){
       const auto shares=loadSmbSharesFromStore();
       const auto mounted=std::count_if(shares.begin(),shares.end(),[](const auto &share){ return SwitchStorage::IsSmbMounted(share.id); });
@@ -6319,6 +6538,7 @@ static void downloadAllCovers() {
   toast(message);
 }
 
+#ifndef __SWITCH2__
 // A picture the way the HOME Menu will show it.
 static SDL_Texture *shortcutIconTexture(const std::string &path){
   SDL_Surface *icon=ui::HomeMenuIcon(path);
@@ -6509,6 +6729,7 @@ static void forwarderWizard(Game &g) {
   }
   if(iconTex) SDL_DestroyTexture(iconTex);
 }
+#endif
 
 // Draws a large card with a game's background, or else its cover out of focus. Returns the picture's box.
 static SDL_FRect drawGameCard(Game &game,const SDL_FRect &rect,const std::string &action,bool selected){
@@ -6538,14 +6759,22 @@ static SDL_FRect drawGameCard(Game &game,const SDL_FRect &rect,const std::string
 static void drawGameBadges(const Game &game,const SDL_FRect &picture,bool large);
 
 // The large card, the tiles beside it or below it, and the buttons at the end. The last one, Delete, is on the right.
-enum GameMenuItem { MENU_LAUNCH, MENU_SETTINGS, MENU_FAVORITE, MENU_COVER, MENU_SHORTCUT, MENU_RENAME, MENU_CLEAR, MENU_DELETE, MENU_COUNT };
+enum GameMenuItem {
+  MENU_LAUNCH, MENU_SETTINGS, MENU_FAVORITE, MENU_COVER,
+#ifndef __SWITCH2__
+  MENU_SHORTCUT,
+#endif
+  MENU_RENAME, MENU_CLEAR, MENU_DELETE, MENU_COUNT
+};
 static std::vector<ui::Tile> gameMenuItems(const Game &game){
   const bool favorite=g_favorites.count(game.key)!=0;
   return {{ui::Icon::Play,ui::INK,tr("Launch"),""},
           {ui::Icon::Settings,ui::BLUE,tr("Game settings"),tr(game.hasCfg?"This game":"Global settings")},
           {ui::Icon::Star,ui::ORANGE,tr("Favorite"),tr(favorite?"On":"Off"),favorite},
           {ui::Icon::Image,ui::VIOLET,tr("Cover settings"),""},
+#ifndef __SWITCH2__
           {ui::Icon::Home,ui::GREEN,tr("Create HOME shortcut"),""},
+#endif
           {ui::Icon::Edit,ui::INK,tr("Rename game"),""},
           {ui::Icon::Reset,ui::INK,tr("Clear game settings"),""},
           {ui::Icon::Delete,ui::RED,tr("Delete game"),""}};
@@ -6557,8 +6786,12 @@ static std::vector<SDL_FRect> gameMenuRects(const std::vector<ui::Tile> &items){
   const float x0=g_launcherPortrait?left:card.x+card.w+gap,y0=g_launcherPortrait?card.y+card.h+gap:card.y;
   const float tileWidth=(right-x0-gap)/2,tileHeight=g_launcherPortrait?170:(card.h-gap)/2;
   std::vector<SDL_FRect> rects{card};
-  for(int index=0;index<4;index++)
-    rects.push_back({x0+index%2*(tileWidth+gap),y0+index/2*(tileHeight+gap),tileWidth,tileHeight});
+  constexpr int tiles=MENU_RENAME-MENU_SETTINGS;
+  for(int index=0;index<tiles;index++){
+    // A tile that is alone in its row fills it.
+    const float width=index%2==0&&index+1==tiles?tileWidth*2+gap:tileWidth;
+    rects.push_back({x0+index%2*(tileWidth+gap),y0+index/2*(tileHeight+gap),width,tileHeight});
+  }
   float x=left,y=y0+tileHeight*2+gap+20;
   for(size_t index=rects.size();index<items.size();index++){
     const float width=std::min(ui::PillWidth(items[index].label),right-left);
@@ -6574,7 +6807,7 @@ static void drawGameMenu(Game &game,int selection){
   drawPageFrame(game.title,uiText("Game menu"));
   drawGameBadges(game,drawGameCard(game,rects[0],tr("Launch"),selection==0),true);
   for(int index=1;index<(int)items.size();index++){
-    if(index<=MENU_SHORTCUT) ui::DrawTile(rects[index],items[index],selection==index);
+    if(index<MENU_RENAME) ui::DrawTile(rects[index],items[index],selection==index);
     else ui::DrawPill(rects[index],items[index],selection==index);
   }
 }
@@ -6649,7 +6882,9 @@ static int perGameMenu(Game &g, SDL_GameController *pad) {
             if(!g_favorites.erase(g.key)) g_favorites.insert(g.key);
             saveLibraryOrganization(); rebuildLibraryView();
           }
+#ifndef __SWITCH2__
           else if(sel==MENU_SHORTCUT) forwarderWizard(g);
+#endif
           else if(sel==MENU_CLEAR&&confirmBoxStatic("Clear game settings?",{"This game's settings return to the global settings."},"Clear")){
             g_game.kv.clear(); remove(gp.c_str());
             if(g.legacyUnique&&!g.legacyKey.empty()) remove(legacyGp.c_str());
@@ -6778,9 +7013,9 @@ static bool extractTree(const std::string &src, const std::string &dst, bool rep
 }
 
 static const char *BUILD_STAMP = __DATE__ " " __TIME__;
-static const char *RES_MARKER = "sdmc:/switch/drastic/system/.drastic_build";
+static const char *RES_MARKER = "sdmc:/switch/drastic/system/.drastic_build" BUILD_SUFFIX;
 static const char *BUNDLED_SHADER_MARKER =
-    "sdmc:/switch/drastic/shaders/Bundled/.drasticds_nx_build";
+    "sdmc:/switch/drastic/shaders/Bundled/.drasticds_nx_build" BUILD_SUFFIX;
 
 static bool ensureBundledShaders() {
   char current[64]={0};
@@ -6830,7 +7065,7 @@ static bool ensureBundledFile(const char *src,const char *dst,const std::string 
 }
 
 static bool ensureCore(const char *src,const char *dst,const std::string &build) {
-  return ensureBundledFile(src,dst,std::string(CORES_DIR)+"/.core_build_"+build);
+  return ensureBundledFile(src,dst,std::string(CORES_DIR)+"/.core_build_"+build+BUILD_SUFFIX);
 }
 
 static bool sameNroBuild(const char *first,const char *second) {
@@ -7113,6 +7348,9 @@ static bool ensureDirectory(const char *path) {
 }
 
 static void cleanupLauncher() {
+#ifdef __SWITCH2__
+  stopJoyConMouse();
+#endif
   // Fence the updater's SDL wake callback before any SDL object is destroyed.
   LauncherUpdate_SetWakeCallback(nullptr,nullptr);
   LauncherUpdate_Shutdown();
@@ -7167,6 +7405,16 @@ static int startupFailure(const char *message) {
   return 0;
 }
 
+#ifdef __SWITCH2__
+static std::string launcherNroPath(const char *argument) {
+  std::string path=argument?argument:"";
+  if(path.rfind("/switch/",0)==0) path.insert(0,"sdmc:");
+  else if(path.rfind("switch/",0)==0) path.insert(0,"sdmc:/");
+  const bool usable=path.rfind("sdmc:/",0)==0&&path.size()>4&&path.size()<FS_MAX_PATH&&
+                    !strcasecmp(path.c_str()+path.size()-4,".nro")&&regularFileExists(path);
+  return usable?path:std::string{};
+}
+#else
 static bool isAppletMode(){
   const AppletType type=appletGetAppletType();
   return type!=AppletType_Application&&type!=AppletType_SystemApplication;
@@ -7219,24 +7467,42 @@ static void runAppletInstaller(){
     drawFadeIn();presentUi();waitForNextUiFrame();
   }
 }
+#endif
 
 // Closed from the HOME Menu, a program ends where it is, with settings that aren't saved yet. With the lock, appletMainLoop()
 // says so and the console waits for main() to return.
 struct ExitLock {
   ExitLock(){ appletLockExit(); }
-  ~ExitLock(){ appletUnlockExit(); }
+  ~ExitLock(){
+#ifdef __SWITCH2__
+    nx2ExitReleaseLockLast();
+#else
+    appletUnlockExit();
+#endif
+  }
 };
 
 int main(int argc, char **argv){
   const ExitLock exitLock;
+#ifdef __SWITCH2__
+  // 1920x1080 at 120 Hz handheld, the TV's resolution docked (source/nx2/nx2_platform.h).
+  nx2DisplayInit();
+  g_launcherNroPath=launcherNroPath(argc>=1?argv[0]:nullptr);
+#else
   if(argc>=1&&argv[0]&&argv[0][0]) g_forwarderSelfPath=argv[0];
   g_launcherNroPath=launcherNroPath();
+#endif
   std::string updateRecoveryError;
   const bool updateRecoveryOk=g_launcherNroPath.empty()||
       LauncherUpdate_RecoverInstallation(g_launcherNroPath,updateRecoveryError);
   if(R_FAILED(romfsInit())) return startupFailure("Its files could not be read.");
   g_romfsReady=true;
   updateAutoFirmwareLanguageLabel();
+#ifdef __SWITCH2__
+  // The program before this one in the process (the Homebrew Menu, or the emulator on the way back) used the GPU: Mesa
+  // needs a usable device and a new GSV root before SDL opens EGL.
+  nx2MesaGpuRecover();
+#endif
   SDL_SetHint(SDL_HINT_JOYSTICK_ALLOW_BACKGROUND_EVENTS,"1");
   SDL_SetHint(SDL_HINT_RENDER_SCALE_QUALITY,"linear");
   if(SDL_Init(SDL_INIT_VIDEO|SDL_INIT_GAMECONTROLLER)!=0) return startupFailure("SDL initialization failed.");
@@ -7248,9 +7514,14 @@ int main(int argc, char **argv){
   const int imageFlags=IMG_INIT_PNG|IMG_INIT_JPG;
   if((IMG_Init(imageFlags)&imageFlags)!=imageFlags) return startupFailure("Image initialization failed.");
   g_imgReady=true;
+#ifdef __SWITCH2__
+  // (the Switch 2's handheld screen is 1080p as well)
+  g_win=SDL_CreateWindow("Drastic DS",0,0,1920,1080,SDL_WINDOW_FULLSCREEN);
+#else
   // Resizable: SDL then gives it the size for the TV or for the handheld screen when the console is docked or undocked.
   const bool docked=appletGetOperationMode()==AppletOperationMode_Console;
   g_win=SDL_CreateWindow("Drastic DS",0,0,docked?1920:1280,docked?1080:720,SDL_WINDOW_RESIZABLE);
+#endif
   if(!g_win) return startupFailure("Could not create the launcher window.");
   g_ren=SDL_CreateRenderer(g_win,-1,SDL_RENDERER_ACCELERATED|SDL_RENDERER_PRESENTVSYNC);
   if(!g_ren) return startupFailure("Could not create the launcher renderer.");
@@ -7278,10 +7549,12 @@ int main(int argc, char **argv){
     if(!reloadUiFonts())
       return startupFailure("Could not load a usable system font.");
   }
+#ifndef __SWITCH2__
   if(isAppletMode()){
     (void)ensureDirectory("sdmc:/switch");(void)ensureDirectory(DATA_DIR);
     runAppletInstaller();cleanupLauncher();return 0;
   }
+#endif
 
   bootStatus("Network");
   g_griddbReady=griddb_global_init();
@@ -7344,7 +7617,7 @@ int main(int argc, char **argv){
     storeSet(g_global,"Wrapper/ShowCustomSettingsBadges","true");
     storeSet(g_global,"Wrapper/UiAnimations","true");
     storeSet(g_global,"Wrapper/CheckUpdatesAtBoot","true");
-    storeSet(g_global,"Wrapper/InstalledReleaseTag",LauncherUpdate_BuiltReleaseTag());
+    storeSet(g_global,INSTALLED_RELEASE_TAG_KEY,LauncherUpdate_BuiltReleaseTag());
     commitAll();
     if(!storeSave(g_global,LAUNCHER_INI)) return startupFailure("Could not create launcher.ini.");
   } else {
@@ -7372,6 +7645,9 @@ int main(int argc, char **argv){
   if(!configureLauncherOrientation(launcherRotation))
     return startupFailure("Could not create the launcher interface surface.");
   uiAudioSetEnabled(strcmp(storeGet(g_global,"Wrapper/UiSounds","true"),"false")!=0);
+#ifdef __SWITCH2__
+  applyJoyConMouseSetting();
+#endif
   if(missingSystemFilesAtStartup){
     modalMessageStatic("Nintendo DS system files required",
                        {"Nintendo DS BIOS and firmware are not bundled.","",
@@ -7474,7 +7750,12 @@ int main(int argc, char **argv){
     running=false;
   };
   auto requestExit=[&](){
-    if(!confirmBoxStatic("Exit Drastic DS?",{"Active scans and network operations will be cancelled safely.","Return to the HOME Menu?"})) return;
+#ifdef __SWITCH2__
+    const char *question="Return to the Homebrew Menu?";
+#else
+    const char *question="Return to the HOME Menu?";
+#endif
+    if(!confirmBoxStatic("Exit Drastic DS?",{"Active scans and network operations will be cancelled safely.",question})) return;
     userExit=true;running=false;
   };
 
@@ -7792,8 +8073,8 @@ libraryLoop:
     appletSetCpuBoostMode(ApmCpuBoostMode_FastLoad);
     std::string coreSource="romfs:/cores/libdrastic_arm64.so";
     std::string coreDestination=std::string(CORES_DIR)+"/libdrastic_arm64.so";
-    std::string emulatorSource="romfs:/emu/DrasticDS_nx.nro";
-    std::string emulatorDestination=std::string(EMU_HOST_DIR)+"/DrasticDS_nx.nro";
+    std::string emulatorSource=EMU_NRO_SRC;
+    std::string emulatorDestination=std::string(EMU_HOST_DIR)+"/"+EMU_NRO_NAME;
     emulatorNro=emulatorDestination;
     // One bar for all of them
     const long long coreBytes=setupFileBytes(coreSource.c_str());
@@ -7828,8 +8109,7 @@ libraryLoop:
     }
     storeRemove(effective,"Wrapper/LauncherPath");
     storeRemove(effective,"Wrapper/CpuBoost");
-    const std::string launcherPath=launcherNroPath();
-    if(!launcherPath.empty()) storeSet(effective,"Wrapper/LauncherPath",launcherPath.c_str());
+    if(!g_launcherNroPath.empty()) storeSet(effective,"Wrapper/LauncherPath",g_launcherNroPath.c_str());
     // (frame generation is only in the Vulkan and Deko3D renderers)
     if(renderer!="vk"&&renderer!="deko3d") storeSet(effective,"Wrapper/LSFGEnabled","false");
     bool configSaved=storeSave(effective,EMU_INI);

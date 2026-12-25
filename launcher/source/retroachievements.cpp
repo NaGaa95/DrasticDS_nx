@@ -183,7 +183,11 @@ RetroAchievementsLoginResult retroAchievementsLoginWithPassword(
   curl_easy_setopt(curl, CURLOPT_WRITEFUNCTION, writeResponse);
   curl_easy_setopt(curl, CURLOPT_WRITEDATA, &body);
   curl_easy_setopt(curl, CURLOPT_USERAGENT,
+#ifdef __SWITCH2__
+                   "DrasticDS_nx/" DRASTIC_NX_VERSION " (Nintendo Switch 2)");
+#else
                    "DrasticDS_nx/" DRASTIC_NX_VERSION " (Nintendo Switch)");
+#endif
   curl_easy_setopt(curl, CURLOPT_NOPROGRESS, 0L);
   curl_easy_setopt(curl, CURLOPT_XFERINFOFUNCTION, transferProgress);
   curl_easy_setopt(curl, CURLOPT_XFERINFODATA, &cancel);

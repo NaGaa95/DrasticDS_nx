@@ -11,10 +11,15 @@ $(error "Please set DEVKITPRO in your environment. export DEVKITPRO=<path to>/de
 endif
 
 TOPDIR ?= $(CURDIR)
+# SWITCH2=1 builds for the Switch 2 (kaiHEN), with libounce.
+ifeq ($(SWITCH2),1)
+include $(DEVKITPRO)/libounce/switch2_rules
+else
 include $(DEVKITPRO)/libnx/switch_rules
+endif
 
-TARGET		:=	DrasticDS
-BUILD		:=	build
+TARGET		:=	$(if $(filter 1,$(SWITCH2)),DrasticDS-NX2,DrasticDS)
+BUILD		:=	$(if $(filter 1,$(SWITCH2)),build-switch2,build)
 SOURCES		:=	source ../source/switch
 DATA		:=	data
 INCLUDES	:=	include ../source ../source/switch
@@ -22,18 +27,32 @@ STORAGE_BUILD ?= $(TOPDIR)/dependencies/build
 LIBSMB2_INCLUDE ?= $(STORAGE_BUILD)/_deps/libsmb2-src/include
 LIBUSBHSFS_INCLUDE ?= $(STORAGE_BUILD)/_deps/libusbhsfs-src/include
 ROMFS_DIR	?=	$(CURDIR)/romfs	# build_all.sh overrides this with a temporary directory
+ifeq ($(SWITCH2),1)
+INCLUDES	+=	../source/nx2
+MESA_SDK	?=	$(TOPDIR)/../mesa-switch2-sdk
+endif
 
 APP_TITLE	:=	Drastic DS
 APP_AUTHOR	:=	naga
 APP_VERSION	:=	1.3.2
 
 #---------------------------------------------------------------------------------
+ifeq ($(SWITCH2),1)
+ARCH	:=	$(SWITCH2_CPU) -mtp=soft -fPIE
+else
 ARCH	:=	-march=armv8-a+crc+crypto -mtune=cortex-a57 -mtp=soft -fPIE
+endif
 OPTIMIZATION := -O3 -flto=auto
 
 PKGS	:=	sdl2 SDL2_ttf SDL2_image libcurl
+ifeq ($(SWITCH2),1)
+# (the pkg-config files of the Switch portlibs name switch-mesa's EGL)
+PKG_CFLAGS := -I$(PORTLIBS)/include/SDL2 -D_REENTRANT -DCURL_STATICLIB
+else
+PKG_CFLAGS := `$(PREFIX)pkg-config --cflags $(PKGS)`
+endif
 
-CFLAGS	:=	`$(PREFIX)pkg-config --cflags $(PKGS)` -Wall -Wextra $(OPTIMIZATION) -DNDEBUG \
+CFLAGS	:=	$(PKG_CFLAGS) -Wall -Wextra $(OPTIMIZATION) -DNDEBUG \
 			-ffunction-sections -fdata-sections -fno-ident \
 			-ffile-prefix-map=$(CURDIR)=. -fmacro-prefix-map=$(CURDIR)=. \
 			$(ARCH) $(DEFINES)
@@ -56,6 +75,16 @@ STORAGE_LIBS := $(STORAGE_BUILD)/_deps/libsmb2-build/lib/libsmb2.a \
 				$(STORAGE_BUILD)/_deps/libusbhsfs-build/liblibusbhsfs.a \
 				$(PORTLIBS)/lib/libntfs-3g.a
 LIBS	:=	$(STORAGE_LIBS) `$(PREFIX)pkg-config --libs $(PKGS)` -lturbojpeg -lz -lGLESv2 -lnx
+ifeq ($(SWITCH2),1)
+LDFLAGS	=	-specs=$(LIBNX)/switch.specs $(ARCH) $(OPTIMIZATION) -Wl,-Map,$(notdir $*.map) \
+			-Wl,--gc-sections -Wl,--build-id=none \
+			-Wl,--wrap=hidInitializeKeyboard -Wl,--wrap=hidInitializeMouse \
+			-Wl,--wrap=hidInitializeTouchScreen -Wl,--wrap=__syscall_thread_create \
+			-Wl,--wrap=smGetServiceWrapper
+STORAGE_LIBS := $(STORAGE_BUILD)/_deps/libsmb2-build/lib/libsmb2.a
+LIBS	:=	$(STORAGE_LIBS) -lSDL2_ttf -lharfbuzz -lfreetype -lbz2 -lSDL2_image -lpng16 -ljpeg -lwebp -lSDL2 \
+			$(MESA_SDK)/lib/libEGL.a -lcurl -lzstd -lexpat -lz -lstdc++ -lm -lpthread -lkaihen -lnx
+endif
 
 #---------------------------------------------------------------------------------
 # The launcher links stock switch-mesa 20.1.0, the EGL that devkitPro's SDL2 is built against: build_all.sh stages it
@@ -67,7 +96,7 @@ else
 LAUNCHER_MESA20_ROOT ?= $(PORTLIBS)
 endif
 
-LIBDIRS	:= $(LAUNCHER_MESA20_ROOT) $(PORTLIBS) $(LIBNX)
+LIBDIRS	:= $(if $(filter 1,$(SWITCH2)),$(MESA_SDK),$(LAUNCHER_MESA20_ROOT)) $(PORTLIBS) $(LIBNX)
 
 #---------------------------------------------------------------------------------
 ifneq ($(BUILD),$(notdir $(CURDIR)))
@@ -78,13 +107,18 @@ export TOPDIR	:=	$(CURDIR)
 
 export VPATH	:=	$(foreach dir,$(SOURCES),$(CURDIR)/$(dir)) \
 			$(foreach dir,$(DATA),$(CURDIR)/$(dir)) \
-			$(CURDIR)/../source
+			$(CURDIR)/../source $(CURDIR)/../source/nx2
 
 export DEPSDIR	:=	$(CURDIR)/$(BUILD)
 
 CFILES		:=	$(foreach dir,$(SOURCES),$(notdir $(wildcard $(dir)/*.c)))
 CFILES          += drastic_background_files.c drastic_background.c drastic_layout.c
 CPPFILES	:=	$(filter-out SwitchStorageBridge.cpp,$(foreach dir,$(SOURCES),$(notdir $(wildcard $(dir)/*.cpp))))
+ifeq ($(SWITCH2),1)
+# (kaiHEN gives homebrew no ns, ncm or spl: no HOME Menu shortcuts)
+CFILES		+= nx2_platform.c
+CPPFILES	:=	$(filter-out forwarder.cpp,$(CPPFILES))
+endif
 SFILES		:=	$(foreach dir,$(SOURCES),$(notdir $(wildcard $(dir)/*.s)))
 BINFILES	:=	$(foreach dir,$(DATA),$(notdir $(wildcard $(dir)/*.*)))
 
@@ -166,6 +200,9 @@ endif
 
 # Relink when the prebuilt storage archives change, not only on source edits.
 $(OUTPUT).elf	:	$(OFILES) $(STORAGE_LIBS)
+
+# Its -Wl,--wrap functions have to stay outside LTO.
+nx2_platform.o	:	CFLAGS += -fno-lto
 
 $(OFILES_SRC)	: $(HFILES_BIN)
 

@@ -52,9 +52,9 @@ extern "C" ssize_t readv(int fd, const struct iovec* vectors, int count)
 }
 
 // The unified Mesa archive supplies the Rust toolchain's writev bridge for
-// both core renderer hosts. The SDL launcher does not link Mesa, so keep the
-// local implementation only there.
-#if !defined(USE_VULKAN) && !defined(USE_OPENGL)
+// both core renderer hosts and the Switch 2's SDL launcher. The Switch's
+// launcher does not link it, so keep the local implementation only there.
+#if !defined(USE_VULKAN) && !defined(USE_OPENGL) && !defined(__SWITCH2__)
 extern "C" ssize_t writev(int fd, const struct iovec* vectors, int count)
 {
 	if (!validateVectors(vectors, count))

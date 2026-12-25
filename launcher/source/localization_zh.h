@@ -776,6 +776,22 @@ constexpr ChineseEntry CHINESE_ENTRIES[]={
  {"The USB drive is no longer connected", "USB 驱动器已断开连接", "USB 隨身碟已中斷連線"},
  {"Could not safely eject the USB drive; close files using it and try again", "无法安全弹出 USB 驱动器：请关闭正在使用的文件后重试", "無法安全退出 USB 隨身碟：請關閉使用中的檔案後再試一次"},
  {"SMB share settings are incomplete", "SMB 共享设置不完整", "SMB 共用設定不完整"},
+ // The Switch 2 version's texts
+ {"Sets the number of host worker threads DraStic may use. 3 is recommended; reduce it only for troubleshooting.","设置 DraStic 可使用的主机工作线程数。推荐 3；仅在排查问题时减少。","設定 DraStic 可使用的主機工作執行緒數。推薦 3；僅在排查問題時減少。"},
+ {"Quarter (recommended)","四分之一（推荐）","四分之一（推薦）"},
+ {"Half (recommended)","一半（推荐）","一半（推薦）"},
+ {"Target output frame rate used in Adaptive mode. Auto follows the display: 120 Hz in handheld mode or with the 120 Hz docked mode, else 60 Hz.","自适应模式下使用的目标输出帧率。自动会跟随屏幕：掌机模式或启用 120 Hz 底座模式时为 120 Hz，否则为 60 Hz。","自適應模式下使用的目標輸出幀率。自動會跟隨螢幕：手提模式或啟用 120 Hz 底座模式時為 120 Hz，否則為 60 Hz。"},
+ {"Sets the resolution used for optical-flow analysis. Quarter uses the least GPU time and memory; Half keeps more motion detail and is recommended on Switch 2; Full costs the most.","设置光流分析使用的分辨率。四分之一占用的 GPU 时间和内存最少；一半可保留更多运动细节，推荐在 Switch 2 上使用；全分辨率开销最大。","設定光流分析使用的解析度。四分之一佔用的 GPU 時間和記憶體最少；一半可保留更多運動細節，推薦在 Switch 2 上使用；全解析度開銷最大。"},
+ {"120 Hz docked mode","120 Hz 底座模式","120 Hz 底座模式"},
+ {"Docked, switches the output to 120 Hz (1440p or 1080p, the TV's 120 Hz mode) so that frame generation can lift 50/60 FPS games toward 120. It is used only while the game runs at 50/60 FPS. Off, the output stays at the TV's resolution (up to 4K at 60 Hz). Handheld always runs at 120 Hz.","底座模式下将输出切换到 120 Hz（1440p 或 1080p，即电视的 120 Hz 模式），使帧生成能把 50/60 FPS 的游戏提升到接近 120。仅在游戏以 50/60 FPS 运行时使用。关闭时输出保持电视的分辨率（最高 4K 60 Hz）。掌机模式始终为 120 Hz。","底座模式下將輸出切換到 120 Hz（1440p 或 1080p，即電視的 120 Hz 模式），使畫格生成能把 50/60 FPS 的遊戲提升到接近 120。僅在遊戲以 50/60 FPS 執行時使用。關閉時輸出保持電視的解析度（最高 4K 60 Hz）。手提模式始終為 120 Hz。"},
+ {"Maps Nintendo DS controls, configures stick, motion, and Joy-Con mouse stylus input, and assigns unique in-game hotkey combinations.","映射 Nintendo DS 按键，配置摇杆、体感和 Joy-Con 鼠标触控笔输入，并设置游戏内热键组合。","對應 Nintendo DS 按鍵，設定搖桿、體感和 Joy-Con 滑鼠觸控筆輸入，並設定遊戲內快速鍵組合。"},
+ {"Joy-Con mouse stylus","Joy-Con 鼠标触控笔","Joy-Con 滑鼠觸控筆"},
+ {"Lets a Joy-Con set down on a surface move a pointer on the DS touch screen. ZL or ZR presses the stylus while the pointer is in use, and screen rotation is applied automatically.","让放在平面上的 Joy-Con 在 DS 触摸屏上移动指针。指针使用期间，ZL 或 ZR 按下触控笔，屏幕旋转自动应用。","讓放在平面上的 Joy-Con 在 DS 觸控螢幕上移動指標。指標使用期間，ZL 或 ZR 按下觸控筆，螢幕旋轉自動套用。"},
+ {"Joy-Con mouse","Joy-Con 鼠标","Joy-Con 滑鼠"},
+ {"Launcher input","启动器操作","啟動器操作"},
+ {"Lets a Joy-Con set down on a surface move a cursor in the launcher. Turn it off to keep the Joy-Con's shoulder buttons for the launcher only.","放在平面上的 Joy-Con 可在启动器中移动光标。关闭后，Joy-Con 的肩键只用于启动器操作。","放在平面上的 Joy-Con 可在啟動器中移動游標。關閉後，Joy-Con 的肩鍵只用於啟動器操作。"},
+ {"Checks GitHub for a newer DrasticDS_nx release when the launcher starts.","启动器启动时检查 GitHub 是否有更新的 DrasticDS_nx 版本。","啟動器啟動時檢查 GitHub 是否有更新的 DrasticDS_nx 版本。"},
+ {"Return to the Homebrew Menu?","返回自制软件菜单？","返回自製軟體選單？"},
 };
 }
 }
