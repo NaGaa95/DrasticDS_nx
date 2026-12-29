@@ -132,6 +132,36 @@ vec4 scanline_pixel(vec2 coordinate) {
     return vec4(to_srgb(color), 1.0);
 }
 
+// The ambient background: a game screen reduced to a few colours, ...
+vec4 ambient_sample(vec2 coordinate) {
+    vec3 sum = vec3(0.0);
+    for (int y = 0; y < 4; ++y)
+        for (int x = 0; x < 4; ++x)
+            sum += texture(source_texture,
+                           coordinate + (vec2(x, y) - 1.5) * 0.09).rgb;
+    vec3 average = sum / 16.0;
+    float luma = dot(average, vec3(0.299, 0.587, 0.114));
+    return vec4(clamp(mix(vec3(luma), average, 1.28), 0.0, 1.0), 1.0);
+}
+
+vec3 ambient_tap(vec2 coordinate, vec2 offset) {
+    return texture(source_texture,
+                   clamp(coordinate + offset, 0.02, 0.98)).rgb;
+}
+
+// ... which glow behind the screens, darker in the corners.
+vec4 ambient_glow(vec2 coordinate) {
+    vec2 center = clamp(coordinate, 0.04, 0.96);
+    vec3 color = texture(source_texture, center).rgb * 0.36 +
+        (ambient_tap(center, vec2(-0.14, -0.14)) +
+         ambient_tap(center, vec2( 0.14, -0.14)) +
+         ambient_tap(center, vec2(-0.14,  0.14)) +
+         ambient_tap(center, vec2( 0.14,  0.14))) * 0.16;
+    vec2 distance = coordinate - 0.5;
+    float vignette = clamp(1.04 - dot(distance, distance) * 0.72, 0.62, 1.04);
+    return vec4(color * (0.58 * vignette), 1.0);
+}
+
 void main() {
     if (parameters.mode == 1) {
         output_color = parameters.color;
@@ -145,6 +175,10 @@ void main() {
         color = quilez_pixel(texcoord);
     else if (parameters.effect == 3)
         color = scanline_pixel(texcoord);
+    else if (parameters.effect == 4)
+        color = ambient_sample(texcoord);
+    else if (parameters.effect == 5)
+        color = ambient_glow(texcoord);
     else
         color = nearest_pixel(texcoord);
     output_color = color * parameters.color;

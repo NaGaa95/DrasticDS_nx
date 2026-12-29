@@ -180,6 +180,11 @@ screen rectangles so you can align them. These options support per-game
 overrides; select None to disable artwork, or reset the row to inherit global
 settings in a game profile.
 
+**Ambient background**, on by default, lights the space around the screens with
+the colors of the larger one, or of the top screen if both have the same size.
+It also shows through the transparent parts of a bezel or image, and works with
+every renderer. Turn it off for black borders, also in the in-game menu.
+
 The background picker shows the highlighted bezel on the right, with the
 current screen layout. The Nintendo DS hardware bezel from PNGkey and lnkd's
 DS Phat Silver / Analogue Black variants include matched screen-layout presets;

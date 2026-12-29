@@ -60,7 +60,7 @@
 
 #define MAX_SWAP_IMAGES 8
 #define RENDER_FRAME_SLOTS 3
-#define TEXTURE_COUNT 20
+#define TEXTURE_COUNT 21
 #define TEXTURE_TOP 0
 #define TEXTURE_BOTTOM 1
 #define TEXTURE_OVERLAY 2
@@ -77,11 +77,12 @@
 #define TEXTURE_HIRES_TOP 12
 #define TEXTURE_HIRES_TOP_A 14
 #define TEXTURE_HIRES_BOTTOM_A 17
+#define TEXTURE_AMBIENT 20
 #define STANDARD_DESCRIPTOR_COUNT (TEXTURE_COUNT * 2)
 #define CUSTOM_DESCRIPTOR_COUNT 8
 #define DESCRIPTOR_SET_COUNT \
   (STANDARD_DESCRIPTOR_COUNT + CUSTOM_DESCRIPTOR_COUNT)
-#define MAX_DRAWS 8
+#define MAX_DRAWS 9
 #define MAX_VERTICES (MAX_DRAWS * 6)
 
 typedef struct {
@@ -180,10 +181,12 @@ static uint32_t g_frame_slot_cursor;
 static VkCommandPool g_command_pool;
 static VkRenderPass g_render_pass;
 static VkRenderPass g_filter_render_pass;
+static VkRenderPass g_ambient_render_pass;
 static VkDescriptorSetLayout g_descriptor_layout;
 static VkDescriptorPool g_descriptor_pool;
 static VkPipelineLayout g_pipeline_layout;
 static VkPipeline g_pipeline;
+static VkPipeline g_ambient_pipeline;
 static VkSampler g_samplers[2];
 
 static SampledTexture g_textures[TEXTURE_COUNT];
@@ -200,6 +203,7 @@ static int g_staging_coherent;
 
 static DrawBatch g_draws[MAX_DRAWS];
 static uint32_t g_draw_count;
+static uint32_t g_background_draws; /* of them, behind the screens */
 static uint32_t g_vertex_count;
 static uint64_t g_overlay_generation = UINT64_MAX;
 static unsigned g_frames;
@@ -704,6 +708,20 @@ static int create_render_targets(void) {
   if (!vk_ok(vkCreateRenderPass(g_device, &filter_render_pass_info, NULL,
                                  &g_filter_render_pass)))
     return 0;
+  VkAttachmentDescription ambient_attachment = filter_attachment;
+  ambient_attachment.format = VK_FORMAT_R16G16B16A16_SFLOAT;
+  ambient_attachment.loadOp = VK_ATTACHMENT_LOAD_OP_LOAD;
+  ambient_attachment.initialLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+  VkSubpassDependency ambient_dependencies[2] = {
+    filter_dependencies[0], filter_dependencies[1]
+  };
+  ambient_dependencies[0].dstAccessMask |= VK_ACCESS_COLOR_ATTACHMENT_READ_BIT;
+  VkRenderPassCreateInfo ambient_render_pass_info = filter_render_pass_info;
+  ambient_render_pass_info.pAttachments = &ambient_attachment;
+  ambient_render_pass_info.pDependencies = ambient_dependencies;
+  if (!vk_ok(vkCreateRenderPass(g_device, &ambient_render_pass_info, NULL,
+                                 &g_ambient_render_pass)))
+    return 0;
   return create_framebuffers();
 }
 
@@ -779,10 +797,11 @@ static void update_descriptor(VkDescriptorSet set, const int textures[3],
   vkUpdateDescriptorSets(g_device, 3, writes, 0, NULL);
 }
 
-static int create_filter_framebuffer(SampledTexture *texture) {
+static int create_texture_framebuffer(SampledTexture *texture,
+                                      VkRenderPass render_pass) {
   const VkFramebufferCreateInfo framebuffer_info = {
     .sType = VK_STRUCTURE_TYPE_FRAMEBUFFER_CREATE_INFO,
-    .renderPass = g_filter_render_pass,
+    .renderPass = render_pass,
     .attachmentCount = 1,
     .pAttachments = &texture->view,
     .width = texture->width,
@@ -791,6 +810,10 @@ static int create_filter_framebuffer(SampledTexture *texture) {
   };
   return vk_ok(vkCreateFramebuffer(g_device, &framebuffer_info, NULL,
                                     &texture->framebuffer));
+}
+
+static int create_filter_framebuffer(SampledTexture *texture) {
+  return create_texture_framebuffer(texture, g_filter_render_pass);
 }
 
 static void update_texture_descriptors(int texture) {
@@ -870,7 +893,12 @@ static int create_texture_resources(void) {
                               filtered) ||
       !create_sampled_texture(&g_textures[TEXTURE_BOTTOM_2X], g_ds_width * 2,
                               g_ds_height * 2, VK_FORMAT_B8G8R8A8_UNORM,
-                              filtered))
+                              filtered) ||
+      !create_sampled_texture(&g_textures[TEXTURE_AMBIENT],
+                              DRASTIC_AMBIENT_SIZE, DRASTIC_AMBIENT_SIZE,
+                              VK_FORMAT_R16G16B16A16_SFLOAT, filtered) ||
+      !create_texture_framebuffer(&g_textures[TEXTURE_AMBIENT],
+                                  g_ambient_render_pass))
     return 0;
 
   for (int index = TEXTURE_TOP_A; index < TEXTURE_HIRES_TOP; index++)
@@ -937,7 +965,8 @@ static int create_texture_resources(void) {
   for (int texture = 0; texture < TEXTURE_COUNT; texture++) {
     for (int sampler = 0; sampler < 2; sampler++)
       g_textures[texture].descriptors[sampler] = sets[texture * 2 + sampler];
-    if (texture < TEXTURE_HIRES_TOP) update_texture_descriptors(texture);
+    if (texture < TEXTURE_HIRES_TOP || texture == TEXTURE_AMBIENT)
+      update_texture_descriptors(texture);
   }
   int next_set = STANDARD_DESCRIPTOR_COUNT;
   for (int hires = 0; hires < 2; hires++)
@@ -1163,7 +1192,7 @@ static int create_pipeline(void) {
     .dynamicStateCount = 2,
     .pDynamicStates = dynamic_states,
   };
-  const VkGraphicsPipelineCreateInfo pipeline_info = {
+  VkGraphicsPipelineCreateInfo pipeline_info = {
     .sType = VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO,
     .stageCount = 2,
     .pStages = stages,
@@ -1178,8 +1207,13 @@ static int create_pipeline(void) {
     .renderPass = g_render_pass,
     .subpass = 0,
   };
-  const VkResult result = vkCreateGraphicsPipelines(
+  VkResult result = vkCreateGraphicsPipelines(
       g_device, VK_NULL_HANDLE, 1, &pipeline_info, NULL, &g_pipeline);
+  if (vk_ok(result)) {
+    pipeline_info.renderPass = g_ambient_render_pass;
+    result = vkCreateGraphicsPipelines(
+        g_device, VK_NULL_HANDLE, 1, &pipeline_info, NULL, &g_ambient_pipeline);
+  }
   vkDestroyShaderModule(g_device, vertex, NULL);
   vkDestroyShaderModule(g_device, fragment, NULL);
   return vk_ok(result);
@@ -1907,6 +1941,15 @@ static void build_draws(const DrasticRuntimeConfig *config,
   g_draw_count = 0;
   g_vertex_count = 0;
   g_custom_draw_count = 0;
+  if (g_textures[TEXTURE_AMBIENT].initialized) {
+    const DrawParameters ambient = texture_parameters(
+        5, 2, DRASTIC_AMBIENT_SIZE, DRASTIC_AMBIENT_SIZE,
+        (float)g_extent.width, (float)g_extent.height);
+    add_rectangle(0.0f, 0.0f, (float)g_extent.width, (float)g_extent.height,
+                  config->rotation, TEXTURE_AMBIENT, DRASTIC_DFX_LINEAR,
+                  &ambient);
+  }
+  g_background_draws = g_draw_count;
   if (config->video_filter == DRASTIC_FILTER_CUSTOM) {
     for (int index = 0; index < config->screen_count; index++)
       add_custom_rectangle(&config->screens[index], config->rotation);
@@ -2041,7 +2084,7 @@ static void destroy_hires(void) {
       destroy_sampled_texture(&g_custom.textures[1][screen][index]);
     g_custom.hires_ready[screen] = 0;
   }
-  for (int index = TEXTURE_HIRES_TOP_A; index < TEXTURE_COUNT; index++) {
+  for (int index = TEXTURE_HIRES_TOP_A; index < TEXTURE_AMBIENT; index++) {
     VkDescriptorSet descriptors[2];
     memcpy(descriptors, g_textures[index].descriptors, sizeof(descriptors));
     destroy_sampled_texture(&g_textures[index]);
@@ -2240,6 +2283,62 @@ static void set_viewport(VkCommandBuffer command, uint32_t width, uint32_t heigh
   vkCmdSetScissor(command, 0, 1, &scissor);
 }
 
+static void record_ambient(VkCommandBuffer command, int screen, int new_picture) {
+  SampledTexture *output = &g_textures[TEXTURE_AMBIENT];
+  if (screen < 0) {
+    output->initialized = 0;
+    return;
+  }
+  const SampledTexture *input = &g_textures[texture_for_role(screen, DRASTIC_DFX_SOURCE)];
+  if (!input->initialized || (output->initialized && !new_picture)) return;
+  DrawParameters parameters = texture_parameters(
+      4, 0, (float)input->width, (float)input->height,
+      (float)output->width, (float)output->height);
+  if (output->initialized) {
+    parameters.color[3] = DRASTIC_AMBIENT_WEIGHT;
+  } else {
+    const VkImageMemoryBarrier barrier = {
+      .sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER,
+      .dstAccessMask = VK_ACCESS_SHADER_READ_BIT,
+      .oldLayout = VK_IMAGE_LAYOUT_UNDEFINED,
+      .newLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+      .srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
+      .dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
+      .image = output->image,
+      .subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1},
+    };
+    vkCmdPipelineBarrier(command, VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,
+                         VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, 0,
+                         0, NULL, 0, NULL, 1, &barrier);
+  }
+  const VkRenderPassBeginInfo render_begin = {
+    .sType = VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO,
+    .renderPass = g_ambient_render_pass,
+    .framebuffer = output->framebuffer,
+    .renderArea = {{0, 0}, {output->width, output->height}},
+  };
+  vkCmdBeginRenderPass(command, &render_begin, VK_SUBPASS_CONTENTS_INLINE);
+  if (!output->initialized) {
+    /* (blending would keep a NaN) */
+    const VkClearAttachment clear = {.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT};
+    const VkClearRect all = {render_begin.renderArea, 0, 1};
+    vkCmdClearAttachments(command, 1, &clear, 1, &all);
+  }
+  vkCmdBindPipeline(command, VK_PIPELINE_BIND_POINT_GRAPHICS, g_ambient_pipeline);
+  set_viewport(command, output->width, output->height);
+  const VkDeviceSize vertex_offset = g_staging_base + g_filter_vertex_offset;
+  vkCmdBindVertexBuffers(command, 0, 1, &g_staging_buffer, &vertex_offset);
+  vkCmdBindDescriptorSets(command, VK_PIPELINE_BIND_POINT_GRAPHICS,
+                          g_pipeline_layout, 0, 1,
+                          &input->descriptors[DRASTIC_DFX_LINEAR], 0, NULL);
+  vkCmdPushConstants(command, g_pipeline_layout,
+                     VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT,
+                     0, sizeof(parameters), &parameters);
+  vkCmdDraw(command, 6, 1, 0, 0);
+  vkCmdEndRenderPass(command);
+  output->initialized = 1;
+}
+
 static int record_custom_final_draws(VkCommandBuffer command) {
   if (!g_custom.valid || !g_custom.shader.pass_count) return 0;
   const int pass_index = g_custom.shader.pass_count - 1;
@@ -2292,6 +2391,31 @@ static int begin_commands(VkCommandBuffer command, int upload_screens) {
   return 1;
 }
 
+static void record_draws(VkCommandBuffer command, uint32_t first, uint32_t end) {
+  if (first == end) return;
+  vkCmdBindPipeline(command, VK_PIPELINE_BIND_POINT_GRAPHICS, g_pipeline);
+  const VkDeviceSize vertex_offset = g_staging_base + g_vertex_offset;
+  vkCmdBindVertexBuffers(command, 0, 1, &g_staging_buffer, &vertex_offset);
+  int bound_texture = -1;
+  int bound_sampler = -1;
+  for (uint32_t index = first; index < end; index++) {
+    const DrawBatch *draw = &g_draws[index];
+    if (draw->texture != bound_texture || draw->sampler != bound_sampler) {
+      const VkDescriptorSet descriptor =
+          g_textures[draw->texture].descriptors[draw->sampler];
+      vkCmdBindDescriptorSets(command, VK_PIPELINE_BIND_POINT_GRAPHICS,
+                              g_pipeline_layout, 0, 1, &descriptor,
+                              0, NULL);
+      bound_texture = draw->texture;
+      bound_sampler = draw->sampler;
+    }
+    vkCmdPushConstants(command, g_pipeline_layout,
+                       VK_SHADER_STAGE_FRAGMENT_BIT, 0,
+                       sizeof(draw->parameters), &draw->parameters);
+    vkCmdDraw(command, draw->vertex_count, 1, draw->first_vertex, 0);
+  }
+}
+
 static int record_commands(VkCommandBuffer command, uint32_t image_index,
                            int upload_overlay, int overlay_texture,
                            const DrasticRuntimeConfig *config) {
@@ -2317,32 +2441,13 @@ static int record_commands(VkCommandBuffer command, uint32_t image_index,
   };
   vkCmdBeginRenderPass(command, &render_begin, VK_SUBPASS_CONTENTS_INLINE);
   set_viewport(command, g_extent.width, g_extent.height);
+  record_draws(command, 0, g_background_draws);
   if (config->video_filter == DRASTIC_FILTER_CUSTOM &&
       !record_custom_final_draws(command)) {
     vkCmdEndRenderPass(command);
     return 0;
   }
-  vkCmdBindPipeline(command, VK_PIPELINE_BIND_POINT_GRAPHICS, g_pipeline);
-  const VkDeviceSize vertex_offset = g_staging_base + g_vertex_offset;
-  vkCmdBindVertexBuffers(command, 0, 1, &g_staging_buffer, &vertex_offset);
-  int bound_texture = -1;
-  int bound_sampler = -1;
-  for (uint32_t index = 0; index < g_draw_count; index++) {
-    const DrawBatch *draw = &g_draws[index];
-    if (draw->texture != bound_texture || draw->sampler != bound_sampler) {
-      const VkDescriptorSet descriptor =
-          g_textures[draw->texture].descriptors[draw->sampler];
-      vkCmdBindDescriptorSets(command, VK_PIPELINE_BIND_POINT_GRAPHICS,
-                              g_pipeline_layout, 0, 1, &descriptor,
-                              0, NULL);
-      bound_texture = draw->texture;
-      bound_sampler = draw->sampler;
-    }
-    vkCmdPushConstants(command, g_pipeline_layout,
-                       VK_SHADER_STAGE_FRAGMENT_BIT, 0,
-                       sizeof(draw->parameters), &draw->parameters);
-    vkCmdDraw(command, draw->vertex_count, 1, draw->first_vertex, 0);
-  }
+  record_draws(command, g_background_draws, g_draw_count);
   vkCmdEndRenderPass(command);
   return vk_ok(vkEndCommandBuffer(command));
 }
@@ -2718,6 +2823,7 @@ void drastic_renderer_present(const DrasticRuntimeConfig *config,
                g_texture_offsets[overlay_texture],
            overlay->pixels, bytes);
   }
+  record_ambient(frame->command, drastic_config_ambient_screen(config), consume_core_frame);
   build_draws(config, overlay);
   if (!flush_staging()) return;
   if (!record_commands(frame->command, image_index, upload_overlay,
@@ -2895,6 +3001,7 @@ void drastic_renderer_shutdown(void) {
         vkDestroySemaphore(g_device, slot->rendered, NULL);
     }
     if (g_pipeline) vkDestroyPipeline(g_device, g_pipeline, NULL);
+    if (g_ambient_pipeline) vkDestroyPipeline(g_device, g_ambient_pipeline, NULL);
     for (int shader = 0; shader < DRASTIC_DFX_SHADER_COUNT; shader++)
       if (g_filter_pipelines[shader])
         vkDestroyPipeline(g_device, g_filter_pipelines[shader], NULL);
@@ -2928,6 +3035,8 @@ void drastic_renderer_shutdown(void) {
       vkDestroyRenderPass(g_device, g_render_pass, NULL);
     if (g_filter_render_pass)
       vkDestroyRenderPass(g_device, g_filter_render_pass, NULL);
+    if (g_ambient_render_pass)
+      vkDestroyRenderPass(g_device, g_ambient_render_pass, NULL);
     if (g_command_pool)
       vkDestroyCommandPool(g_device, g_command_pool, NULL);
     if (g_swapchain)

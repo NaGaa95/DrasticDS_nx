@@ -1,6 +1,6 @@
 #include <switch.h>
 #include <EGL/egl.h>
-#include <GLES2/gl2.h>
+#include <GLES3/gl3.h>
 #include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -73,6 +73,8 @@ static EGLSurface g_surface = EGL_NO_SURFACE;
 static EGLContext g_context = EGL_NO_CONTEXT;
 static GlProgram g_programs[DRASTIC_DFX_SHADER_COUNT];
 static GlProgram g_overlay_program;
+static GlProgram g_ambient_sample_program;
+static GlProgram g_ambient_glow_program;
 static GLuint g_vbo;
 static GLuint g_textures[SCREEN_TEXTURE_COUNT];
 static GlTarget g_work[SCREEN_TEXTURE_COUNT][WORK_TEXTURE_COUNT];
@@ -84,6 +86,8 @@ static GlTarget g_hires_work[SCREEN_TEXTURE_COUNT][WORK_TEXTURE_COUNT];
 static unsigned g_gpu3d_scale;
 static uint32_t g_gpu3d_serial;
 static bool g_gpu3d_supported, g_gpu3d_ready;
+static GlTarget g_ambient;
+static bool g_ambient_valid;
 static GLuint g_area_texture;
 static GLuint g_search_texture;
 static GLuint g_overlay_texture;
@@ -158,6 +162,37 @@ static const char overlay_fragment_source[] =
   "uniform sampler2D u_texture;\n"
   "void main(){gl_FragColor=texture2D(u_texture,v_texture_coordinate);}\n";
 
+/* The ambient background, as in drastic_vk.frag. */
+static const char ambient_sample_source[] =
+  "precision highp float;\n"
+  "varying vec2 v_texture_coordinate;\n"
+  "uniform sampler2D u_texture;\n"
+  "void main(){\n"
+  " vec3 sum=vec3(0.0);\n"
+  " for(int y=0;y<4;y++) for(int x=0;x<4;x++)\n"
+  "  sum+=texture2D(u_texture,v_texture_coordinate+(vec2(float(x),float(y))-1.5)*0.09).rgb;\n"
+  " vec3 average=sum/16.0;\n"
+  " float luma=dot(average,vec3(0.299,0.587,0.114));\n"
+  " gl_FragColor=vec4(clamp(mix(vec3(luma),average,1.28),0.0,1.0),1.0);\n"
+  "}\n";
+
+static const char ambient_glow_source[] =
+  "precision highp float;\n"
+  "varying vec2 v_texture_coordinate;\n"
+  "uniform sampler2D u_texture;\n"
+  "vec3 tap(vec2 coordinate){\n"
+  " return texture2D(u_texture,clamp(coordinate,0.02,0.98)).rgb;\n"
+  "}\n"
+  "void main(){\n"
+  " vec2 center=clamp(v_texture_coordinate,0.04,0.96);\n"
+  " vec3 color=texture2D(u_texture,center).rgb*0.36+\n"
+  "  (tap(center+vec2(-0.14,-0.14))+tap(center+vec2(0.14,-0.14))+\n"
+  "   tap(center+vec2(-0.14,0.14))+tap(center+vec2(0.14,0.14)))*0.16;\n"
+  " vec2 d=v_texture_coordinate-0.5;\n"
+  " float vignette=clamp(1.04-dot(d,d)*0.72,0.62,1.04);\n"
+  " gl_FragColor=vec4(color*(0.58*vignette),1.0);\n"
+  "}\n";
+
 static GLuint compile_shader(GLenum type, const char *source) {
   GLuint shader = glCreateShader(type);
   glShaderSource(shader, 1, &source, NULL);
@@ -223,7 +258,11 @@ static int create_programs(void) {
   }
   const char *overlay_samplers[3] = {"u_texture", NULL, NULL};
   return create_program(&g_overlay_program, overlay_vertex_source,
-                        overlay_fragment_source, overlay_samplers, 1);
+                        overlay_fragment_source, overlay_samplers, 1) &&
+         create_program(&g_ambient_sample_program, overlay_vertex_source,
+                        ambient_sample_source, overlay_samplers, 1) &&
+         create_program(&g_ambient_glow_program, overlay_vertex_source,
+                        ambient_glow_source, overlay_samplers, 1);
 }
 
 static void set_renderer_error(const char *format, ...) {
@@ -339,7 +378,8 @@ static void set_program_parameters(const GlProgram *program,
     glUniform1f(program->time, (float)g_frames / 60.0f);
 }
 
-static int create_target(GlTarget *target, int width, int height) {
+static int create_target_of(GlTarget *target, int width, int height,
+                            GLint format, GLenum type) {
   target->width = width;
   target->height = height;
   glGenTextures(1, &target->texture);
@@ -348,13 +388,17 @@ static int create_target(GlTarget *target, int width, int height) {
   glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
   glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
   glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
-  glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, width, height, 0,
-               GL_RGBA, GL_UNSIGNED_BYTE, NULL);
+  glTexImage2D(GL_TEXTURE_2D, 0, format, width, height, 0,
+               GL_RGBA, type, NULL);
   glGenFramebuffers(1, &target->framebuffer);
   glBindFramebuffer(GL_FRAMEBUFFER, target->framebuffer);
   glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0,
                          GL_TEXTURE_2D, target->texture, 0);
   return glCheckFramebufferStatus(GL_FRAMEBUFFER) == GL_FRAMEBUFFER_COMPLETE;
+}
+
+static int create_target(GlTarget *target, int width, int height) {
+  return create_target_of(target, width, height, GL_RGBA, GL_UNSIGNED_BYTE);
 }
 
 static void destroy_target(GlTarget *target) {
@@ -548,6 +592,14 @@ static void dimensions_for_role(int screen, DrasticDfxTextureRole role,
   }
 }
 
+/* Preserve Drastic's top-at-v=0 convention when an FBO becomes the next
+ * pass's texture: logical top is written into GL's bottom texture row. */
+static const Vertex target_vertices[6] = {
+  {-1.0f, -1.0f, 0.0f, 0.0f}, {-1.0f,  1.0f, 0.0f, 1.0f},
+  { 1.0f,  1.0f, 1.0f, 1.0f}, {-1.0f, -1.0f, 0.0f, 0.0f},
+  { 1.0f,  1.0f, 1.0f, 1.0f}, { 1.0f, -1.0f, 1.0f, 0.0f},
+};
+
 static int render_pass(int screen, const DrasticDfxPass *pass) {
   GlTarget *output = work_target(screen, pass->output);
   if (!output || !pass->input_count) return 0;
@@ -555,20 +607,13 @@ static int render_pass(int screen, const DrasticDfxPass *pass) {
   dimensions_for_role(screen, pass->inputs[0].texture,
                       &input_width, &input_height);
   const GlProgram *program = &g_programs[pass->shader];
-  /* Preserve Drastic's top-at-v=0 convention when an FBO becomes the next
-   * pass's texture: logical top is written into GL's bottom texture row. */
-  static const Vertex vertices[6] = {
-    {-1.0f, -1.0f, 0.0f, 0.0f}, {-1.0f,  1.0f, 0.0f, 1.0f},
-    { 1.0f,  1.0f, 1.0f, 1.0f}, {-1.0f, -1.0f, 0.0f, 0.0f},
-    { 1.0f,  1.0f, 1.0f, 1.0f}, { 1.0f, -1.0f, 1.0f, 0.0f},
-  };
   glBindFramebuffer(GL_FRAMEBUFFER, output->framebuffer);
   glViewport(0, 0, output->width, output->height);
   glDisable(GL_BLEND);
   glDisable(GL_SCISSOR_TEST);
   glClearColor(0.0f, 0.0f, 0.0f, 0.0f);
   glClear(GL_COLOR_BUFFER_BIT);
-  bind_geometry(program, vertices);
+  bind_geometry(program, target_vertices);
   set_program_parameters(program, input_width, input_height,
                          output->width, output->height);
   for (int input = 0; input < pass->input_count; input++) {
@@ -643,11 +688,6 @@ static int render_custom_intermediate(int screen, int pass_index) {
   int input_width, input_height;
   custom_texture_dimensions(screen, pass->sampler_textures[0],
                             &input_width, &input_height);
-  static const Vertex vertices[6] = {
-    {-1.0f, -1.0f, 0.0f, 0.0f}, {-1.0f,  1.0f, 0.0f, 1.0f},
-    { 1.0f,  1.0f, 1.0f, 1.0f}, {-1.0f, -1.0f, 0.0f, 0.0f},
-    { 1.0f,  1.0f, 1.0f, 1.0f}, { 1.0f, -1.0f, 1.0f, 0.0f},
-  };
   const GlProgram *program = &g_custom.programs[pass_index];
   glBindFramebuffer(GL_FRAMEBUFFER, output->framebuffer);
   glViewport(0, 0, output->width, output->height);
@@ -655,7 +695,7 @@ static int render_custom_intermediate(int screen, int pass_index) {
   glDisable(GL_SCISSOR_TEST);
   glClearColor(0.0f, 0.0f, 0.0f, 0.0f);
   glClear(GL_COLOR_BUFFER_BIT);
-  bind_geometry(program, vertices);
+  bind_geometry(program, target_vertices);
   set_program_parameters(program, input_width, input_height,
                          output->width, output->height);
   for (int sampler = 0; sampler < pass->sampler_count; sampler++) {
@@ -777,7 +817,7 @@ static int upload_overlay(const DrasticOverlayFrame *overlay) {
   return glGetError() == GL_NO_ERROR;
 }
 
-static void draw_overlay(int rotation) {
+static void draw_whole(const GlProgram *program, GLuint texture, int rotation) {
   float tlu, tlv, tru, trv, blu, blv, bru, brv;
   uv_for_rotation(rotation, &tlu, &tlv, &tru, &trv,
                   &blu, &blv, &bru, &brv);
@@ -786,17 +826,39 @@ static void draw_overlay(int rotation) {
     { 1.0f, -1.0f, bru, brv}, {-1.0f,  1.0f, tlu, tlv},
     { 1.0f, -1.0f, bru, brv}, { 1.0f,  1.0f, tru, trv},
   };
-  bind_geometry(&g_overlay_program, vertices);
+  bind_geometry(program, vertices);
   glActiveTexture(GL_TEXTURE0);
-  glBindTexture(GL_TEXTURE_2D, g_overlay_texture);
-  glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
-  glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
-  if (g_overlay_program.samplers[0] >= 0)
-    glUniform1i(g_overlay_program.samplers[0], 0);
+  set_texture_filter(texture, DRASTIC_DFX_LINEAR);
+  if (program->samplers[0] >= 0) glUniform1i(program->samplers[0], 0);
+  glDrawArrays(GL_TRIANGLES, 0, 6);
+}
+
+static void draw_overlay(int rotation) {
   glEnable(GL_BLEND);
   glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+  draw_whole(&g_overlay_program, g_overlay_texture, rotation);
+  glDisable(GL_BLEND);
+}
+
+static void update_ambient(int screen, bool new_picture) {
+  if (screen < 0 || !g_ambient.framebuffer) { g_ambient_valid = false; return; }
+  if (g_ambient_valid && !new_picture) return;
+  const GlProgram *program = &g_ambient_sample_program;
+  glBindFramebuffer(GL_FRAMEBUFFER, g_ambient.framebuffer);
+  glViewport(0, 0, g_ambient.width, g_ambient.height);
+  glDisable(GL_SCISSOR_TEST);
+  bind_geometry(program, target_vertices);
+  glActiveTexture(GL_TEXTURE0);
+  set_texture_filter(source_texture(screen), DRASTIC_DFX_LINEAR);
+  if (program->samplers[0] >= 0) glUniform1i(program->samplers[0], 0);
+  if (g_ambient_valid) {
+    glEnable(GL_BLEND);
+    glBlendColor(0.0f, 0.0f, 0.0f, DRASTIC_AMBIENT_WEIGHT);
+    glBlendFunc(GL_CONSTANT_ALPHA, GL_ONE_MINUS_CONSTANT_ALPHA);
+  } else glDisable(GL_BLEND);
   glDrawArrays(GL_TRIANGLES, 0, 6);
   glDisable(GL_BLEND);
+  g_ambient_valid = true;
 }
 
 static void clear_cursor_rect(int x, int y, int width, int height) {
@@ -888,6 +950,10 @@ bool drastic_renderer_init(const DrasticRuntimeConfig *config) {
         !create_target(&g_work[screen][WORK_2X], g_texture_width * 2,
                        g_texture_height * 2)) return false;
   }
+  /* (OpenGL ES 2.0 can't draw to such a texture) */
+  if (g_gpu3d_supported &&
+      !create_target_of(&g_ambient, DRASTIC_AMBIENT_SIZE, DRASTIC_AMBIENT_SIZE,
+                        GL_RGBA16F, GL_HALF_FLOAT)) return false;
   if (!create_lookup_texture(&g_area_texture, 160, 560,
                              drastic_smaa_area_rgb_bin) ||
       !create_lookup_texture(&g_search_texture, 64, 16,
@@ -1007,6 +1073,8 @@ void drastic_renderer_present(const DrasticRuntimeConfig *config,
       }
   }
 
+  update_ambient(drastic_config_ambient_screen(config), consume_core_frame);
+
   glBindFramebuffer(GL_FRAMEBUFFER, 0);
   glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
   glDisable(GL_BLEND);
@@ -1016,6 +1084,8 @@ void drastic_renderer_present(const DrasticRuntimeConfig *config,
   glViewport(0, 0, panel_width, panel_height);
   glClearColor(0.0f, 0.0f, 0.0f, 1.0f);
   glClear(GL_COLOR_BUFFER_BIT);
+  if (g_ambient_valid)
+    draw_whole(&g_ambient_glow_program, g_ambient.texture, config->rotation);
   for (int index = 0; index < config->screen_count; index++) {
     if (custom)
       draw_custom_screen(&config->screens[index], config->rotation);
@@ -1073,6 +1143,10 @@ void drastic_renderer_shutdown(void) {
     for (int shader = 0; shader < DRASTIC_DFX_SHADER_COUNT; shader++)
       if (g_programs[shader].id) glDeleteProgram(g_programs[shader].id);
     if (g_overlay_program.id) glDeleteProgram(g_overlay_program.id);
+    if (g_ambient_sample_program.id) glDeleteProgram(g_ambient_sample_program.id);
+    if (g_ambient_glow_program.id) glDeleteProgram(g_ambient_glow_program.id);
+    destroy_target(&g_ambient);
+    g_ambient_valid = false;
     eglMakeCurrent(g_display, EGL_NO_SURFACE, EGL_NO_SURFACE, EGL_NO_CONTEXT);
     eglDestroyContext(g_display, g_context);
   }

@@ -2,6 +2,7 @@
 #include "drastic_rotation.h"
 #include <math.h>
 #include <stddef.h>
+#include <string.h>
 
 static int clamp_int(int value, int minimum, int maximum) {
   if (value < minimum) return minimum;
@@ -163,6 +164,20 @@ bool drastic_config_map_touch_rects(const DrasticScreenRect *screens,
   if (ds_x) *ds_x = clamp_int((int)(source_u * 256.0f), 0, 255);
   if (ds_y) *ds_y = clamp_int((int)(source_v * 192.0f), 0, 191);
   return true;
+}
+
+int drastic_config_ambient_screen(const DrasticRuntimeConfig *config) {
+  /* An adaptive bezel would cover all of it. */
+  if (!config->ambient_background || !strncmp(config->background, "builtin:", 8)) return -1;
+  int screen = -1;
+  float largest = 0.0f;
+  for (int index = 0; index < config->screen_count; index++) {
+    const DrasticScreenRect *rect = &config->screens[index];
+    /* (the top screen if both are as large) */
+    const float area = rect->width * rect->height * (rect->screen ? 1.0f : 1.01f);
+    if (area > largest) { largest = area; screen = rect->screen ? 1 : 0; }
+  }
+  return screen;
 }
 
 bool drastic_config_map_touch(const DrasticRuntimeConfig *config,

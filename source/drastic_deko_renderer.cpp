@@ -116,7 +116,7 @@ Image *g_base[2]{};    /* the core's pictures */
 unsigned g_gpu3d_scale{};
 uint32_t g_gpu3d_serial{};
 bool g_gpu3d_ready{};
-Image g_area, g_search, g_overlay[2];
+Image g_area, g_search, g_overlay[2], g_ambient;
 Image *g_screen[2]{};
 Program g_programs[kPresenter + 1];
 std::unique_ptr<Custom> g_custom;
@@ -467,15 +467,26 @@ bool final_screen(Slot &s, Image &out, const DrasticScreenRect &rect,
               &input, 1, &filtering, &params, sizeof(params));
 }
 bool presentation_draw(Slot &s, Image &out, const DrasticScreenRect &rect,
-                         Image *input, int mode, const float *color, int rotation = 0) {
+                         Image *input, int effect, int mode, const float *color, int rotation = 0) {
   DrawParameters params{};
-  params.effect = mode == 0 ? 1 : 0;
+  params.effect = effect;
   params.mode = mode;
   params.texture_size[0] = input->width; params.texture_size[1] = input->height;
   std::memcpy(params.color, color, sizeof(params.color));
-  const unsigned sampler = mode == 0 ? 3 : 0;
+  const unsigned sampler = effect ? 3 : 0;
   return draw(s, out, rect, rotation, g_programs[kPresenter], &input, 1, &sampler,
               &params, sizeof(params), true);
+}
+bool update_ambient(Slot &s, int screen, bool new_picture) {
+  if (screen < 0) { g_ambient.valid = false; return true; }
+  Image *source = g_screen[screen];
+  if (!source || !source->valid || (g_ambient.valid && !new_picture)) return true;
+  target(s, g_ambient, !g_ambient.valid);
+  const float color[] = {1, 1, 1, g_ambient.valid ? DRASTIC_AMBIENT_WEIGHT : 1.f};
+  if (!presentation_draw(s, g_ambient, whole(g_ambient), source, 4, 0, color)) return false;
+  dkCmdBufBarrier(s.cmd, DkBarrier_Fragments, DkInvalidateFlags_Image);
+  g_ambient.valid = true;
+  return true;
 }
 bool draw_ui(Slot &s, Image &out, const DrasticRuntimeConfig &config,
               const DrasticOverlayFrame *overlay) {
@@ -488,11 +499,11 @@ bool draw_ui(Slot &s, Image &out, const DrasticRuntimeConfig &config,
         {x-radius,y-2,2*radius+1,5,0,0},{x-2,y-radius,5,2*radius+1,0,0},
         {x-radius+1,y-1,2*radius-1,3,0,0},{x-1,y-radius+1,3,2*radius-1,0,0}};
       for (unsigned i = 0; i < 4; i++)
-        if (!presentation_draw(s, out, cross[i], &g_area, 1, i < 2 ? black : cyan)) return false;
+        if (!presentation_draw(s, out, cross[i], &g_area, 0, 1, i < 2 ? black : cyan)) return false;
     }
   }
   return !overlay || !overlay->visible || !overlay->pixels ||
-      presentation_draw(s, out, whole(out), &g_overlay[g_overlay_index], 0, white, config.rotation);
+      presentation_draw(s, out, whole(out), &g_overlay[g_overlay_index], 1, 0, white, config.rotation);
 }
 void copy_frame(Slot &s, const DkImage *image, Image &out) {
   DkImageView source; dkImageViewDefaults(&source, image);
@@ -781,6 +792,8 @@ extern "C" bool drastic_deko_renderer_init(const DrasticRuntimeConfig *config) {
   for (unsigned i = 0; i < 2; i++)
     if (!create_image(g_overlay[i], i ? DRASTIC_OVERLAY_HEIGHT : DRASTIC_OVERLAY_WIDTH,
         i ? DRASTIC_OVERLAY_WIDTH : DRASTIC_OVERLAY_HEIGHT, DkImageFormat_BGRA8_Unorm)) return false;
+  if (!create_image(g_ambient, DRASTIC_AMBIENT_SIZE, DRASTIC_AMBIENT_SIZE, DkImageFormat_RGBA16_Float))
+    return false;
   const uint8_t *tables[] = {drastic_smaa_area_rgb_bin, drastic_smaa_search_rgb_bin};
   Image *lookup[] = {&g_area, &g_search};
   const unsigned widths[] = {160, 64}, heights[] = {560, 16};
@@ -956,6 +969,7 @@ extern "C" void drastic_deko_renderer_present(const DrasticRuntimeConfig *config
   for (unsigned screen = 0; screen < 2 && ok; screen++)
     if (needed[screen] && g_screen[screen] && g_screen[screen]->valid)
       ok = filter_screen(s, screen, *config);
+  if (ok) ok = update_ambient(s, drastic_config_ambient_screen(config), consume_core_frame);
   Image &out = g_present[image_index];
   Image history;
   if (lsfg_session_active) {
@@ -964,6 +978,10 @@ extern "C" void drastic_deko_renderer_present(const DrasticRuntimeConfig *config
   }
   Image &scene = lsfg_session_active ? history : out;
   target(s, scene, true, true);
+  if (ok && g_ambient.valid) {
+    const float white[] = {1, 1, 1, 1};
+    ok = presentation_draw(s, scene, whole(scene), &g_ambient, 5, 2, white, config->rotation);
+  }
   for (int i = 0; i < config->screen_count && i < 3 && ok; i++)
     ok = final_screen(s, scene, config->screens[i], *config);
 
@@ -1162,7 +1180,7 @@ extern "C" void drastic_deko_renderer_shutdown() {
   for (auto &screen : g_sources) for (auto &res : screen) for (auto &t : res) t.destroy();
   for (auto &screen : g_work) for (auto &res : screen) for (auto &t : res) t.destroy();
   for (auto &t : g_overlay) t.destroy();
-  g_area.destroy(); g_search.destroy();
+  g_area.destroy(); g_search.destroy(); g_ambient.destroy();
   if (g_gpu3d_ready) drastic_gpu3d_deko_shutdown();
   g_gpu3d_ready = false; g_gpu3d_scale = 0; g_gpu3d_serial = 0;
   for (auto &image : g_hires) image = {};

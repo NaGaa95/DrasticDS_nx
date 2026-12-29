@@ -207,6 +207,7 @@ void drastic_config_load(DrasticRuntimeConfig *config) {
   const char *background_fit = prefs_get_string("Wrapper/BackgroundFit", "contain");
   config->background_fit = !strcmp(background_fit, "fill") ? 1 :
                            !strcmp(background_fit, "stretch") ? 2 : 0;
+  config->ambient_background = prefs_get_bool("Wrapper/AmbientBackground", true);
   config->volume = clamp_int(prefs_get_int("Wrapper/Volume", 100), 0, 100);
   config->microphone_enabled =
       prefs_get_bool("Drastic/MicEnabled", true);

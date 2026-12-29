@@ -1099,6 +1099,7 @@ enum DisplayMenuItem {
   DISPLAY_FILTER,
   DISPLAY_SHADER,
   DISPLAY_EDITOR,
+  DISPLAY_AMBIENT,
   DISPLAY_BACKGROUND,
   DISPLAY_BACKGROUND_FIT,
   DISPLAY_BACK,
@@ -1125,6 +1126,8 @@ static void render_display(DrasticIngameMenu *menu) {
     [DISPLAY_SHADER] = {.label = "Custom shader", .type = ROW_PREVIEW,
                         .value = custom_shader_name(menu, config->custom_shader)},
     [DISPLAY_EDITOR] = {.label = "Custom layout editor", .type = ROW_LINK},
+    [DISPLAY_AMBIENT] = {.label = "Ambient background", .type = ROW_TOGGLE,
+                         .on = config->ambient_background},
     [DISPLAY_BACKGROUND] = {.label = "Background / bezel", .type = ROW_PREVIEW,
                             .value = background_label(config->background)},
     [DISPLAY_BACKGROUND_FIT] = {.label = "Background fit", .type = ROW_ADJUST,
@@ -2267,6 +2270,10 @@ static void update_display(DrasticIngameMenu *menu, u64 pressed) {
     case DISPLAY_INTEGER_SCALE:
       menu->config->integer_scale ^= 1;
       save_bool("Wrapper/IntegerScale", menu->config->integer_scale);
+      break;
+    case DISPLAY_AMBIENT:
+      menu->config->ambient_background ^= 1;
+      save_bool("Wrapper/AmbientBackground", menu->config->ambient_background);
       break;
     case DISPLAY_BACKGROUND_FIT: {
       menu->config->background_fit=(menu->config->background_fit+direction+3)%3;

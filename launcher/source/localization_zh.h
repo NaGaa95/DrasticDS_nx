@@ -10,6 +10,8 @@ constexpr ChineseEntry CHINESE_ENTRIES[]={
  {"Bezel preview","边框预览","邊框預覽"},
  {"Reduces queued display frames on Deko3D and Vulkan. Enabled by default. Disable if heavy filters cause uneven pacing. Vulkan LSFG requires a deeper queue. Restart the game to apply.","减少 Deko3D 和 Vulkan 的排队画面。默认启用。若高负载滤镜导致画面不流畅，可关闭此选项。Vulkan LSFG 需要更长的队列。重启游戏后生效。","減少 Deko3D 和 Vulkan 的排隊畫面。預設啟用。若高負載濾鏡導致畫面不流暢，可關閉此選項。Vulkan LSFG 需要較長的佇列。重新啟動遊戲後生效。"},
  {"Background / bezel...","背景 / 边框...","背景 / 邊框..."},
+ {"Ambient background","氛围背景","氛圍背景"},
+ {"Lights the space around the screens with the colors of the game, which it follows smoothly. It also shows through the transparent parts of a bezel. Adaptive bezels cover it.","用游戏画面的颜色照亮屏幕四周，并平滑跟随画面变化。边框的透明部分也会显示该背景。自适应边框会将其遮住。","以遊戲畫面的顏色照亮螢幕四周，並平滑跟隨畫面變化。邊框的透明部分也會顯示此背景。自適應邊框會將其遮住。"},
  {"Background fit","背景适配","背景適配"},
  {"Gameplay artwork","游戏背景","遊戲背景"},
  {"Contain","完整显示","完整顯示"},

@@ -74,6 +74,7 @@ typedef struct {
   char background[1024];
   char background_cache[1024];
   int background_fit; /* 0 = contain, 1 = fill, 2 = stretch */
+  int ambient_background;
   int show_fps;
   int volume;
   int microphone_enabled;
@@ -107,6 +108,12 @@ uint64_t drastic_config_for_fast_forward(uint64_t config);
 const char *drastic_config_filter_name(DrasticVideoFilter filter);
 void drastic_config_calculate_layout(DrasticRuntimeConfig *config,
                                      int width, int height);
+/* The ambient background has this many colours a side, which follow the
+ * pictures of the game by this much each. */
+#define DRASTIC_AMBIENT_SIZE 16
+#define DRASTIC_AMBIENT_WEIGHT 0.06f
+/* The screen it follows, or -1 without it. */
+int drastic_config_ambient_screen(const DrasticRuntimeConfig *config);
 bool drastic_config_map_touch(const DrasticRuntimeConfig *config,
                               float panel_x, float panel_y,
                               int *ds_x, int *ds_y);
