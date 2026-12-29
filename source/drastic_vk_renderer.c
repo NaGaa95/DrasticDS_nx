@@ -234,6 +234,7 @@ static int g_lsfg_swapchain_compatible;
 static int g_lsfg_pipeline_prepared;
 static float g_lsfg_cur_flow = 0.25f;
 static bool g_lsfg_cur_perf = true;
+static bool g_lsfg_cur_lsfg4 = false;
 static uint32_t g_lsfg_cur_capacity = 1;
 static uint32_t g_lsfg_cur_speed = 0;
 static int g_low_latency;
@@ -2452,7 +2453,8 @@ static int record_commands(VkCommandBuffer command, uint32_t image_index,
   return vk_ok(vkEndCommandBuffer(command));
 }
 
-static int lsfg_try_create(float flow_scale, bool performance, uint32_t capacity) {
+static int lsfg_try_create(float flow_scale, bool performance, bool lsfg4,
+                           uint32_t capacity) {
   if (g_lsfg_runtime) return 1;
   if (g_lsfg_init_attempted || !g_lsfg_swapchain_compatible ||
       !g_lsfg_device_capable || !g_instance || !g_physical || !g_device ||
@@ -2480,6 +2482,7 @@ static int lsfg_try_create(float flow_scale, bool performance, uint32_t capacity
     .performance_mode = performance,
     .max_generated_frames = capacity ? capacity : 1u,
     .allow_fp16 = false,
+    .allow_lsfg4 = lsfg4,
   };
   g_lsfg_runtime = lsfg_nx_create(&info);
   return g_lsfg_runtime != NULL;
@@ -2745,6 +2748,7 @@ void drastic_renderer_present(const DrasticRuntimeConfig *config,
       g_lsfg_runtime &&
       (lsfg_state.flow_scale != g_lsfg_cur_flow ||
        lsfg_state.performance != g_lsfg_cur_perf ||
+       lsfg_state.lsfg4 != g_lsfg_cur_lsfg4 ||
        lsfg_capacity != g_lsfg_cur_capacity);
   if ((!lsfg_state.enabled || lsfg_cfg_changed) && g_lsfg_runtime) {
     lsfg_destroy_runtime();
@@ -2897,9 +2901,11 @@ void drastic_renderer_present(const DrasticRuntimeConfig *config,
 
   if (lsfg_ready && lsfg_state.active && consume_core_frame && plan.update_history) {
     if (!g_lsfg_runtime) {
-      if (lsfg_try_create(lsfg_state.flow_scale, lsfg_state.performance, lsfg_capacity)) {
+      if (lsfg_try_create(lsfg_state.flow_scale, lsfg_state.performance, lsfg_state.lsfg4,
+                          lsfg_capacity)) {
         g_lsfg_cur_flow = lsfg_state.flow_scale;
         g_lsfg_cur_perf = lsfg_state.performance;
+        g_lsfg_cur_lsfg4 = lsfg_state.lsfg4;
         g_lsfg_cur_capacity = lsfg_capacity;
       }
     }

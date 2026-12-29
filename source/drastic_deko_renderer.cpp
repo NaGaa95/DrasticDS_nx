@@ -128,6 +128,8 @@ struct DekoLsfgPrepJob {
   std::string dll_path;
   std::string cache_root;
   bool performance = true;
+  bool request_lsfg4 = false; /* asked for */
+  bool lsfg4 = false;         /* prepared */
   std::atomic<bool> cancel{false};
   std::atomic<bool> done{false};
   bool ok = false;
@@ -137,13 +139,15 @@ struct DekoLsfgPrepJob {
 };
 struct DekoLsfgCacheSlot {
   std::string directory;
+  bool lsfg4 = false;
   bool failed = false;
 };
-std::array<DekoLsfgCacheSlot, 2> g_lsfg_cache{};
+std::array<DekoLsfgCacheSlot, 4> g_lsfg_cache{}; /* see lsfg_slot */
 Thread g_lsfg_prep_thread{};
 std::unique_ptr<DekoLsfgPrepJob> g_lsfg_prep_job;
 bool g_lsfg_prep_running{};
 bool g_lsfg_cur_perf = true;
+bool g_lsfg_cur_lsfg4 = false;
 unsigned g_lsfg_cur_flow = 4;
 unsigned g_lsfg_cur_capacity = 1;
 uint32_t g_lsfg_cur_speed = 0;
@@ -615,6 +619,10 @@ unsigned flow_denom_for(float scale) {
   return scale >= 0.375f ? 2u : 4u;
 }
 
+unsigned lsfg_slot(bool performance, bool lsfg4) {
+  return (performance ? 1u : 0u) | (lsfg4 ? 2u : 0u);
+}
+
 bool prep_cancelled(void *ctx) {
   auto *job = static_cast<DekoLsfgPrepJob *>(ctx);
   return job && job->cancel.load(std::memory_order_acquire);
@@ -624,7 +632,8 @@ void lsfg_prep_entry(void *arg) {
   auto *job = static_cast<DekoLsfgPrepJob *>(arg);
   if (!job) return;
   std::string dir, err;
-  if (DrasticDekoLsfg::prepare_cache(job->performance, job->dll_path.c_str(),
+  job->lsfg4 = job->request_lsfg4;
+  if (DrasticDekoLsfg::prepare_cache(job->performance, job->lsfg4, job->dll_path.c_str(),
                                      job->cache_root.c_str(), dir, err,
                                      prep_cancelled, job)) {
     job->directory = std::move(dir);
@@ -646,15 +655,16 @@ void lsfg_join_prep() {
   g_lsfg_prep_running = false;
 }
 
-void lsfg_start_prep(bool performance) {
+void lsfg_start_prep(bool performance, bool lsfg4) {
   if (g_lsfg_prep_running) return;
-  const unsigned slot_idx = performance ? 1u : 0u;
+  const unsigned slot_idx = lsfg_slot(performance, lsfg4);
   if (!g_lsfg_cache[slot_idx].directory.empty() || g_lsfg_cache[slot_idx].failed)
     return;
   auto job = std::make_unique<DekoLsfgPrepJob>();
   job->dll_path = SwitchLSFG_DllPath();
   job->cache_root = SwitchLSFG_DekoCacheRoot();
   job->performance = performance;
+  job->request_lsfg4 = lsfg4;
   constexpr size_t kPrepStack = 4 * 1024 * 1024;
 #ifdef __SWITCH2__
   const int kPrepCore = nx2CoreAt(nx2CoreCount() - 2);
@@ -681,9 +691,10 @@ void lsfg_poll_prep() {
   auto finished = std::move(g_lsfg_prep_job);
   g_lsfg_prep_running = false;
   if (!finished->cancelled) {
-    const unsigned slot_idx = finished->performance ? 1u : 0u;
+    const unsigned slot_idx = lsfg_slot(finished->performance, finished->request_lsfg4);
     if (finished->ok) {
       g_lsfg_cache[slot_idx].directory = std::move(finished->directory);
+      g_lsfg_cache[slot_idx].lsfg4 = finished->lsfg4;
       g_lsfg_cache[slot_idx].failed = false;
     } else {
       g_lsfg_cache[slot_idx].failed = true;
@@ -811,6 +822,7 @@ extern "C" bool drastic_deko_renderer_init(const DrasticRuntimeConfig *config) {
   if (lsfg_prepared) {
     const SwitchLSFGState st = SwitchLSFG_PollState();
     g_lsfg_cur_perf = st.performance;
+    g_lsfg_cur_lsfg4 = st.lsfg4;
     g_lsfg_cur_flow = flow_denom_for(st.flow_scale);
     SwitchLSFGSchedulerConfig scfg{};
     scfg.mode = st.mode;
@@ -821,7 +833,7 @@ extern "C" bool drastic_deko_renderer_init(const DrasticRuntimeConfig *config) {
     g_lsfg_scheduler.Configure(scfg);
     SwitchLSFG_SetStatus(true, false, false);
     /* Pre-warm shader cache in the background so LSFG starts seamlessly. */
-    lsfg_start_prep(st.performance);
+    lsfg_start_prep(st.performance, st.lsfg4);
   }
   std::printf(DRASTIC_DEKO3D_NAME " initialized: %dx%d, %u swapchain images, low latency %s, direct core framebuffer DMA\n",
               panel_width, panel_height, g_image_count, low_latency ? "on" : "off");
@@ -896,25 +908,28 @@ extern "C" void drastic_deko_renderer_present(const DrasticRuntimeConfig *config
 
     const unsigned flow_denom = flow_denom_for(st.flow_scale);
     const unsigned capacity = SwitchLSFGScheduler::RequiredGeneratedCapacity(scfg);
-    const bool perf_changed = (st.performance != g_lsfg_cur_perf);
-    const bool cfg_changed = perf_changed || (flow_denom != g_lsfg_cur_flow) ||
+    const bool shaders_changed = (st.performance != g_lsfg_cur_perf) ||
+                                 (st.lsfg4 != g_lsfg_cur_lsfg4);
+    const bool cfg_changed = shaders_changed || (flow_denom != g_lsfg_cur_flow) ||
                              (capacity != g_lsfg_cur_capacity);
     const bool speed_changed = (st.speed_control_state != g_lsfg_cur_speed);
     if (cfg_changed) {
       lsfg_destroy_session();
       g_lsfg_scheduler.Reset();
       g_lsfg_session_failed = false;
-      if (perf_changed && g_lsfg_prep_running && g_lsfg_prep_job &&
-          g_lsfg_prep_job->performance != st.performance) {
+      if (shaders_changed && g_lsfg_prep_running && g_lsfg_prep_job &&
+          (g_lsfg_prep_job->performance != st.performance ||
+           g_lsfg_prep_job->request_lsfg4 != st.lsfg4)) {
         g_lsfg_prep_job->cancel.store(true, std::memory_order_release);
       }
     }
     g_lsfg_cur_perf = st.performance;
+    g_lsfg_cur_lsfg4 = st.lsfg4;
     g_lsfg_cur_flow = flow_denom;
     g_lsfg_cur_capacity = capacity;
     g_lsfg_cur_speed = st.speed_control_state;
 
-    const unsigned cache_idx = st.performance ? 1u : 0u;
+    const unsigned cache_idx = lsfg_slot(st.performance, st.lsfg4);
     if (st.reset_session) {
       g_lsfg_session_failed = false;
       g_lsfg_cache[cache_idx].failed = false;
@@ -929,7 +944,8 @@ extern "C" void drastic_deko_renderer_present(const DrasticRuntimeConfig *config
       if (!g_lsfg_cache[cache_idx].directory.empty()) {
         std::string err;
         g_lsfg = DrasticDekoLsfg::create(
-            g_device, panel_width, panel_height, st.performance, flow_denom,
+            g_device, panel_width, panel_height, st.performance,
+            g_lsfg_cache[cache_idx].lsfg4, flow_denom,
             SwitchLSFG_DllPath(), SwitchLSFG_DekoCacheRoot(), err,
             capacity, g_lsfg_cache[cache_idx].directory.c_str());
         if (g_lsfg) {
@@ -941,7 +957,7 @@ extern "C" void drastic_deko_renderer_present(const DrasticRuntimeConfig *config
           std::printf("%s\n", err.c_str());
         }
       } else {
-        lsfg_start_prep(st.performance);
+        lsfg_start_prep(st.performance, st.lsfg4);
         preparing = g_lsfg_prep_running;
       }
     } else if (g_lsfg_prep_running && st.enabled) {

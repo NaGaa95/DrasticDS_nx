@@ -196,7 +196,7 @@ NOOP(dkCmdBufBindVtxBufferState,(DkCmdBuf,const DkVtxBufferState[],uint32_t))
 struct DrasticDekoLsfg::State { DkImage history[3],generated; unsigned phase{},warmup{}; };
 DrasticDekoLsfg::DrasticDekoLsfg(std::unique_ptr<State> s):state_(std::move(s)) {}
 DrasticDekoLsfg::~DrasticDekoLsfg()=default;
-std::unique_ptr<DrasticDekoLsfg> DrasticDekoLsfg::create(DkDevice,unsigned w,unsigned h,bool,unsigned,const char *,const char *,std::string &) {
+std::unique_ptr<DrasticDekoLsfg> DrasticDekoLsfg::create(DkDevice,unsigned w,unsigned h,bool,bool,unsigned,const char *,const char *,std::string &) {
   auto s=std::make_unique<State>(); for(auto &i:s->history) put(&i,Meta{w,h,0,0,next_id++,1});
   put(&s->generated,Meta{w,h,0,0,next_id++,2}); return std::unique_ptr<DrasticDekoLsfg>(new DrasticDekoLsfg(std::move(s)));
 }

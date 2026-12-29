@@ -91,6 +91,7 @@ static void seed_defaults(void) {
   seed("Wrapper/Background", "");
   seed("Wrapper/BackgroundFit", "contain");
   seed("Wrapper/LSFGEnabled", "false");
+  seed("Wrapper/LSFGModel", "3");
   seed("Wrapper/LSFGMode", "adaptive");
   seed("Wrapper/LSFGMultiplier", "2");
   seed("Wrapper/LSFGTargetFps", "0");

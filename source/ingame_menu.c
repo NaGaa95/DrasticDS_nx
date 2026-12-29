@@ -1462,6 +1462,7 @@ static void render_layout_editor(DrasticIngameMenu *menu) {
 
 enum FrameGenItem {
   FG_LSFG,
+  FG_MODEL,
   FG_MODE,
   FG_MULTIPLIER,
   FG_TARGET_FPS,
@@ -1480,13 +1481,15 @@ static int build_framegen_items(enum FrameGenItem *items) {
   const bool prepared = framegen_backend_supported() && SwitchLSFG_IsPrepared();
   items[n++] = FG_LSFG;
   if (prepared) {
+    items[n++] = FG_MODEL;
     items[n++] = FG_MODE;
     if (SwitchLSFG_GetMode() == LSFG_MODE_FIXED)
       items[n++] = FG_MULTIPLIER;
     else
       items[n++] = FG_TARGET_FPS;
     items[n++] = FG_FLOW;
-    items[n++] = FG_PERFORMANCE;
+    if (!SwitchLSFG_RunsLsfg4())
+      items[n++] = FG_PERFORMANCE;
 #ifdef __SWITCH2__
     items[n++] = FG_120HZ;
 #endif
@@ -1543,6 +1546,10 @@ static void render_framegen(DrasticIngameMenu *menu) {
         } else {
           rows[i] = (MenuRow){.label = "LSFG", .type = ROW_TOGGLE, .on = lsfg_on};
         }
+        break;
+      case FG_MODEL:
+        rows[i] = (MenuRow){.label = "Model",
+                            .value = SwitchLSFG_GetLsfg4() ? "LSFG 4" : "LSFG 3.1"};
         break;
       case FG_MODE:
         rows[i] = (MenuRow){
@@ -1625,6 +1632,13 @@ static void update_framegen(DrasticIngameMenu *menu, u64 pressed) {
       } else {
         const bool next = dir ? (dir > 0) : !SwitchLSFG_IsEnabled();
         drastic_renderer_lsfg_request_enabled(next);
+        set_status(menu, "");
+      }
+      break;
+    case FG_MODEL:
+      if (prepared) {
+        save_int("Wrapper/LSFGModel", SwitchLSFG_GetLsfg4() ? 3 : 4);
+        SwitchLSFG_ReloadRuntimeSettings();
         set_status(menu, "");
       }
       break;

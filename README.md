@@ -232,12 +232,13 @@ timing is unchanged. Latency gains still need measurement on Switch hardware.
 
 LSFG 2x Frame Generation is available with Deko3D and Vulkan under
 **Settings > Frame Generation**. You must provide your own `Lossless.dll` at
-`/switch/drastic/lsfg/Lossless.dll`. LSFG must be enabled before launching a
+`/config/lsfg/Lossless.dll`. **Model** chooses between LSFG 3.1 and LSFG 4, which
+needs the DLL of Lossless Scaling 3.3 or later. LSFG must be enabled before launching a
 game so the native compute resources or Vulkan device can be prepared; it can
 then be toggled from the in-game menu. Deko3D extracts and compiles native
 Maxwell compute shaders on the first launch, then reuses its verified cache in
 `/switch/drastic/cache/lsfg-deko3d/`. Changing the DLL, compiler revision,
-Performance mode or flow resolution selects a separate cache. HUD and stylus
+the model or Performance mode selects a separate cache. HUD and stylus
 overlays are drawn after interpolation. Performance mode and Quarter flow
 resolution are the defaults.
 

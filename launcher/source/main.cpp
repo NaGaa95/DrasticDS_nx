@@ -47,6 +47,7 @@
 #include "ui_kit.h"
 #include "ui_text.h"
 #include "SwitchStorage.h"
+#include "lsfg/dll.hpp"
 #include "ui_audio.h"
 #include "../../source/drastic_dksh.h"
 #include "../../source/drastic_background.h"
@@ -577,6 +578,7 @@ static const Choice C_bool[]     = { {"Off","false"}, {"On","true"} };
 static const Choice C_gpu3d[]    = { {"Off","0"}, {"2x (512x384)","2"}, {"3x (768x576)","3"}, {"4x (1024x768)","4"},
                                      {"5x (1280x960)","5"}, {"6x (1536x1152)","6"} };
 static const Choice C_backgroundFit[] = { {"Contain","contain"}, {"Fill","fill"}, {"Stretch","stretch"} };
+static const Choice C_lsfgModel[] = { {"LSFG 3.1","3"}, {"LSFG 4","4"} };
 static const Choice C_lsfgMode[] = { {"Adaptive","adaptive"}, {"Fixed","fixed"} };
 static const Choice C_lsfgMult[] = { {"2x","2"}, {"3x","3"}, {"4x","4"} };
 #ifdef __SWITCH2__
@@ -680,6 +682,7 @@ static const Opt S_enhance[] = {
 static const Opt S_framegen[] = {
   O_CHOICE("LSFG (Deko3D / Vulkan)", "Wrapper/LSFGEnabled", C_bool, "false"),
   O_STATUS("Lossless.dll"),
+  O_CHOICEG("Model", "Wrapper/LSFGModel", C_lsfgModel, "3", "Wrapper/LSFGEnabled", "false"),
   O_CHOICEG("Mode", "Wrapper/LSFGMode", C_lsfgMode, "adaptive", "Wrapper/LSFGEnabled", "false"),
   O_CHOICEG("Multiplier", "Wrapper/LSFGMultiplier", C_lsfgMult, "2", "Wrapper/LSFGEnabled", "false"),
   O_CHOICEG("Adaptive target", "Wrapper/LSFGTargetFps", C_lsfgTarget, "0", "Wrapper/LSFGEnabled", "false"),
@@ -863,6 +866,8 @@ static const SettingHelpEntry SETTING_HELP[] = {
 
   {"Wrapper/LSFGEnabled", "Frame generation",
    "Enables LSFG frame generation (Adaptive or Fixed 2x-4x) with Deko3D or Vulkan. Requires Lossless.dll and activation before launch. It does not increase emulation speed and can add artifacts or latency."},
+  {"Wrapper/LSFGModel", "Frame generation model",
+   "Chooses which of Lossless Scaling's models makes the extra frames. LSFG 4 needs the Lossless.dll of Lossless Scaling 3.3 or later; with an older one, LSFG 3.1 runs."},
   {"Wrapper/LSFGMode", "Frame generation",
    "Adaptive dynamically adjusts generated frames up to the display refresh rate and skips interpolation at native rate. Fixed applies a constant 2x-4x multiplier."},
   {"Wrapper/LSFGMultiplier", "Frame generation",
@@ -5284,14 +5289,28 @@ static bool resetOption(const Opt &option){
   const bool changed=strcmp(storeGet(*g_active,option.key,option.def),option.def)!=0;
   iniSet(option.key,option.def);return changed;
 }
+// Whether LSFG 4 runs: a Lossless.dll that still has half precision is older, and runs LSFG 3.1 instead.
+// LSFG 4 has no lighter shaders, so Performance mode does nothing for it.
+static bool lsfg4Runs() {
+  static bool old=false;
+  static Uint32 checked=0;
+  const Uint32 now=SDL_GetTicks();
+  if(!checked||now-checked>=1000){
+    old=lsfg::dll_has_half_precision(regularFileExists(LSFG_SHARED_DLL_FILE)?LSFG_SHARED_DLL_FILE:LSFG_DLL_FILE);
+    checked=now?now:1;
+  }
+  return !strcmp(iniGet("Wrapper/LSFGModel","3"),"4") && !old;
+}
+
 static bool optVisible(const Opt &o) {
   if(!o.key) return true;
   const bool lsfgOn=strcmp(iniGet("Wrapper/LSFGEnabled","false"),"true")==0;
   const bool fixedMode=strcmp(iniGet("Wrapper/LSFGMode","adaptive"),"fixed")==0;
   const bool makoScalerOn=strcmp(iniGet("Wrapper/MakoScaler","false"),"true")==0;
-  if(!strcmp(o.key,"Wrapper/LSFGMode")||!strcmp(o.key,"Wrapper/LSFGFlowScale")||
-     !strcmp(o.key,"Wrapper/LSFGPerformance")||!strcmp(o.key,"Wrapper/LSFG120Hz"))
+  if(!strcmp(o.key,"Wrapper/LSFGModel")||!strcmp(o.key,"Wrapper/LSFGMode")||!strcmp(o.key,"Wrapper/LSFGFlowScale")||
+     !strcmp(o.key,"Wrapper/LSFG120Hz"))
     return lsfgOn;
+  if(!strcmp(o.key,"Wrapper/LSFGPerformance")) return lsfgOn && !lsfg4Runs();
   if(!strcmp(o.key,"Wrapper/LSFGMultiplier")) return lsfgOn && fixedMode;
   if(!strcmp(o.key,"Wrapper/LSFGTargetFps")) return lsfgOn && !fixedMode;
   if(!strcmp(o.key,"Wrapper/MakoScalerSharpness")) return makoScalerOn;

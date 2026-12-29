@@ -6,6 +6,7 @@
 #include <atomic>
 #include <cstdio>
 #include <cstring>
+#include <lsfg/dll.hpp>
 #include <switch.h>
 #ifdef __SWITCH2__
 #include "../nx2/nx2_platform.h"
@@ -48,6 +49,7 @@ constexpr int kHighestTarget = 60;
 #endif
 std::atomic<float> s_flow_scale{kDefaultFlowScale};
 std::atomic<bool> s_performance{true};
+std::atomic<bool> s_lsfg4{false};
 std::atomic<uint8_t> s_mode{static_cast<uint8_t>(SwitchLSFGMode::Adaptive)};
 std::atomic<uint32_t> s_multiplier{2};
 std::atomic<uint32_t> s_target_fps{0};
@@ -114,6 +116,7 @@ void SwitchLSFG_ReloadRuntimeSettings(void) {
   s_flow_scale.store(
       NormalizeFlowScale(prefs_get_float("Wrapper/LSFGFlowScale", kDefaultFlowScale)),
       std::memory_order_release);
+  s_lsfg4.store(prefs_get_int("Wrapper/LSFGModel", 3) == 4, std::memory_order_release);
   s_performance.store(prefs_get_bool("Wrapper/LSFGPerformance", true),
                       std::memory_order_release);
   const SwitchLSFGMode mode =
@@ -227,6 +230,16 @@ float SwitchLSFG_GetFlowScale(void) {
   return s_flow_scale.load(std::memory_order_acquire);
 }
 
+bool SwitchLSFG_GetLsfg4(void) {
+  return s_lsfg4.load(std::memory_order_acquire);
+}
+
+bool SwitchLSFG_RunsLsfg4(void) {
+  // (a DLL that still has half precision is older than LSFG 4)
+  static const bool old_dll = lsfg::dll_has_half_precision(SwitchLSFG_DllPath());
+  return SwitchLSFG_GetLsfg4() && !old_dll;
+}
+
 bool SwitchLSFG_GetPerformance(void) {
   return s_performance.load(std::memory_order_acquire);
 }
@@ -290,6 +303,7 @@ SwitchLSFGState SwitchLSFG_PollState() {
   out.reset_session = s_reset_session.exchange(false, std::memory_order_acq_rel);
   out.flow_scale = s_flow_scale.load(std::memory_order_acquire);
   out.performance = s_performance.load(std::memory_order_acquire);
+  out.lsfg4 = s_lsfg4.load(std::memory_order_acquire);
   out.mode = static_cast<SwitchLSFGMode>(s_mode.load(std::memory_order_acquire));
   out.multiplier = s_multiplier.load(std::memory_order_acquire);
   out.target_fps = s_target_fps.load(std::memory_order_acquire);
@@ -314,6 +328,7 @@ void SwitchLSFG_PollStateC(LsfgStateC *out) {
   out->speed_control_state = st.speed_control_state;
   out->flow_scale = st.flow_scale;
   out->performance = st.performance;
+  out->lsfg4 = st.lsfg4;
   out->mode = static_cast<int>(st.mode);
   out->multiplier = st.multiplier;
   out->target_fps = st.target_fps;

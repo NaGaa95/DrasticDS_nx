@@ -46,6 +46,7 @@ typedef struct LsfgStateC {
   uint32_t speed_control_state;
   float flow_scale;
   bool performance;
+  bool lsfg4; /* LSFG 4 if Lossless.dll has it, else LSFG 3.1 */
   int mode;
   uint32_t multiplier;
   uint32_t target_fps;
@@ -82,6 +83,9 @@ uint32_t SwitchLSFG_GetMultiplier(void);
 uint32_t SwitchLSFG_GetTargetFps(void);
 float SwitchLSFG_GetFlowScale(void);
 bool SwitchLSFG_GetPerformance(void);
+bool SwitchLSFG_GetLsfg4(void);
+// LSFG 4 is chosen and Lossless.dll is new enough to have it. Performance mode does nothing for it.
+bool SwitchLSFG_RunsLsfg4(void);
 bool SwitchLSFG_GetMakoScaler(void);
 uint32_t SwitchLSFG_GetMakoSharpness(void);
 bool SwitchLSFG_GetMakoSMAA(void);
@@ -117,6 +121,7 @@ struct SwitchLSFGState {
   uint32_t speed_control_state = 0;
   float flow_scale = 0.25f;
   bool performance = true;
+  bool lsfg4 = false;
   SwitchLSFGMode mode = SwitchLSFGMode::Adaptive;
   uint32_t multiplier = 2;
   uint32_t target_fps = 0;

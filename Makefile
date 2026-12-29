@@ -34,6 +34,7 @@ LIBUSBHSFS_INCLUDE ?= $(STORAGE_BUILD)/_deps/libusbhsfs-src/include
 MESA_SDK ?= $(TOPDIR)/../mesa-switch-unified-sdk
 DEKO_DEPS ?= $(TOPDIR)/.drasticds-nx-cache/deko-deps
 DEKO_LIBS := $(DEKO_DEPS)/lsfg/liblsfg.a \
+			 $(DEKO_DEPS)/lsfg-shared/liblsfg-shared.a \
 			 $(DEKO_DEPS)/lsfg/liblsfg_spirv_cross.a
 ifeq ($(SWITCH2),1)
 DEKO_LIBS += $(DEKO_DEPS)/libuam_bridge.a $(MESA_SDK)/lib/libuam2rt.a
@@ -82,6 +83,7 @@ SOURCES	+=	source/lsfg \
 INCLUDES	+=	source/lsfg \
 			third_party/lsfg-vk/lsfg-vk-common/include \
 			third_party/lsfg-vk/lsfg-vk-backend/include \
+			third_party/lsfg-shared/public \
 			third_party/lsfg-vk/lsfg-vk-backend/src \
 			$(VULKAN_INCLUDE)
 

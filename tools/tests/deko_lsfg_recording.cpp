@@ -97,7 +97,7 @@ void validate_native_recording(const char *dll, const char *cache) {
   dk::detail::Device device;
   for (bool perf : {false, true}) for (unsigned flow : {2u, 4u}) for (unsigned width : {1280u, 1920u}) {
     std::string error;
-    auto session = DrasticDekoLsfg::create(&device, width, width * 9 / 16, perf, flow, dll, cache, error);
+    auto session = DrasticDekoLsfg::create(&device, width, width * 9 / 16, perf, false, flow, dll, cache, error);
     require(bool(session), error.c_str());
     DkImage direct_imgs[2]{};
     const DkImage *direct_ptrs[2] = {&direct_imgs[0], &direct_imgs[1]};

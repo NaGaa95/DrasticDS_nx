@@ -43,6 +43,8 @@ DkImageFormat format(graph::Format f) {
     case graph::Format::rgba8: return DkImageFormat_RGBA8_Unorm;
     case graph::Format::r8: return DkImageFormat_R8_Unorm;
     case graph::Format::rgba16f: return DkImageFormat_RGBA16_Float;
+    case graph::Format::rg16f: return DkImageFormat_RG16_Float;
+    case graph::Format::r16f: return DkImageFormat_R16_Float;
   }
   return DkImageFormat_None;
 }
@@ -264,7 +266,7 @@ struct DrasticDekoLsfg::State {
   }
 };
 
-bool DrasticDekoLsfg::prepare_cache(bool performance, const char *dll_path,
+bool DrasticDekoLsfg::prepare_cache(bool performance, bool &lsfg4, const char *dll_path,
                                     const char *cache_root, std::string &out_directory,
                                     std::string &error, bool (*cancelled)(void *),
                                     void *cancel_ctx) {
@@ -280,6 +282,7 @@ bool DrasticDekoLsfg::prepare_cache(bool performance, const char *dll_path,
   }
   lsfg::prepare::Options options;
   options.graph.performance = performance;
+  options.graph.lsfg4 = lsfg4 = lsfg4 && lsfg::shaders::has_lsfg4(dll);
   options.graph.generated_frames = 1;
   options.graph.flow_denominator = 4;
   const auto key = lsfg::cache::cache_key({dll, lsfg::cache::extractor_version,
@@ -292,8 +295,8 @@ bool DrasticDekoLsfg::prepare_cache(bool performance, const char *dll_path,
   if (lsfg::succeeded(lsfg::cache::read(out_directory, cached)))
     return true;
 
-  std::printf(LSFG_NAME ": preparing native shader cache (%s)\n",
-              performance ? "performance" : "quality");
+  std::printf(LSFG_NAME ": preparing native shader cache (LSFG %s, %s)\n",
+              lsfg4 ? "4" : "3.1", performance ? "performance" : "quality");
   lsfg::prepare::Result result;
   try {
     const auto code = lsfg::prepare::run(dll, options, result, [&](const auto &) {
@@ -318,7 +321,7 @@ DrasticDekoLsfg::DrasticDekoLsfg(std::unique_ptr<State> state) : state_(std::mov
 DrasticDekoLsfg::~DrasticDekoLsfg() = default;
 
 std::unique_ptr<DrasticDekoLsfg> DrasticDekoLsfg::create(DkDevice device,
-    unsigned width, unsigned height, bool performance, unsigned denominator,
+    unsigned width, unsigned height, bool performance, bool lsfg4, unsigned denominator,
     const char *dll, const char *root, std::string &error,
     unsigned generated_frames, const char *prepared_directory) {
   try {
@@ -330,9 +333,11 @@ std::unique_ptr<DrasticDekoLsfg> DrasticDekoLsfg::create(DkDevice device,
     std::string dir;
     if (prepared_directory && *prepared_directory) {
       dir = prepared_directory;
-    } else if (!prepare_cache(performance, dll, root, dir, error)) {
+    } else if (!prepare_cache(performance, lsfg4, dll, root, dir, error)) {
       return {};
     }
+    s->config.lsfg4 = lsfg4;
+    graph::fit(s->config, {width, height});
     if (!s->load_cache_directory(dir, error) ||
         !s->load_shaders(error) ||
         !s->allocate_images(width, height, error))
@@ -391,7 +396,7 @@ bool DrasticDekoLsfg::record_multi(DkCmdBuf cmd, const float *timestamps,
     for (unsigned i = 0; i < s.plan.uniform_buffers; i++) {
       auto constants = graph::constant_buffer(i, s.config);
       if (i < active_gen && timestamps && std::isfinite(timestamps[i])) {
-        constants.timestamp = std::clamp(timestamps[i], 0.01f, 0.99f);
+        graph::set_timestamp(constants, s.config, std::clamp(timestamps[i], 0.01f, 0.99f));
       }
       const size_t offset = (size_t(ring_slot) * s.plan.uniform_buffers + i) * backend::uniform_buffer_stride;
       std::memcpy(static_cast<uint8_t *>(s.uniform_memory.getCpuAddr()) + offset,

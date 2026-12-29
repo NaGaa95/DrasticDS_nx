@@ -12,15 +12,17 @@ class DrasticDekoLsfg {
 public:
   static constexpr unsigned kMaxGeneratedFrames = 3;
 
-  /* Prepares or validates the on-disk DKSH shader cache for (performance, dll_path).
+  /* Prepares or validates the on-disk DKSH shader cache for (performance, lsfg4, dll_path).
+   * LSFG 4 needs the Lossless.dll of Lossless Scaling 3.3 or later: with an older one LSFG 3.1
+   * is prepared, and lsfg4 turns false.
    * Safe to run on a background thread before calling create(). */
-  static bool prepare_cache(bool performance, const char *dll_path,
+  static bool prepare_cache(bool performance, bool &lsfg4, const char *dll_path,
                             const char *cache_root, std::string &out_directory,
                             std::string &error, bool (*cancelled)(void *) = nullptr,
                             void *cancel_ctx = nullptr);
 
   static std::unique_ptr<DrasticDekoLsfg> create(DkDevice device,
-      unsigned width, unsigned height, bool performance, unsigned flow_denominator,
+      unsigned width, unsigned height, bool performance, bool lsfg4, unsigned flow_denominator,
       const char *dll_path, const char *cache_root, std::string &error,
       unsigned generated_frames = 1, const char *prepared_directory = nullptr);
   ~DrasticDekoLsfg();
