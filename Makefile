@@ -18,7 +18,7 @@ endif
 TARGET		:=	$(if $(filter 1,$(SWITCH2)),DrasticDS_nx2,DrasticDS_nx)
 APP_TITLE	:=	Drastic DS
 APP_AUTHOR	:=	naga
-APP_VERSION	:=	1.3.3
+APP_VERSION	:=	1.3.4
 BUILD		:=	$(if $(filter 1,$(SWITCH2)),build-switch2,build)
 SOURCES		:=	source source/hooks source/switch
 DATA		:=	data
