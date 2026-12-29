@@ -25,8 +25,7 @@ share one SD card with the same games, saves and settings.
 
 On the Switch 2, DraStic renders with Drako3D, Vulkan or OpenGL, runs at 120 Hz
 in handheld mode, and outputs up to 4K at 60 Hz when docked, or 1440p at 120 Hz
-with frame generation. USB drives and HOME-menu shortcuts are only available on
-the Switch.
+with frame generation. HOME-menu shortcuts are only available on the Switch.
 
 ### How to install
 

@@ -79,9 +79,7 @@ ifeq ($(SWITCH2),1)
 LDFLAGS	=	-specs=$(LIBNX)/switch.specs $(ARCH) $(OPTIMIZATION) -Wl,-Map,$(notdir $*.map) \
 			-Wl,--gc-sections -Wl,--build-id=none \
 			-Wl,--wrap=hidInitializeKeyboard -Wl,--wrap=hidInitializeMouse \
-			-Wl,--wrap=hidInitializeTouchScreen -Wl,--wrap=__syscall_thread_create \
-			-Wl,--wrap=smGetServiceWrapper
-STORAGE_LIBS := $(STORAGE_BUILD)/_deps/libsmb2-build/lib/libsmb2.a
+			-Wl,--wrap=hidInitializeTouchScreen -Wl,--wrap=__syscall_thread_create
 LIBS	:=	$(STORAGE_LIBS) -lSDL2_ttf -lharfbuzz -lfreetype -lbz2 -lSDL2_image -lpng16 -ljpeg -lwebp -lSDL2 \
 			$(MESA_SDK)/lib/libEGL.a -lcurl -lzstd -lexpat -lz -lstdc++ -lm -lpthread -lkaihen -lnx
 endif

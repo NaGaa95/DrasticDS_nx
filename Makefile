@@ -95,15 +95,13 @@ ASFLAGS	:=	$(ARCH)
 LDFLAGS	=	-specs=$(LIBNX)/switch.specs $(ARCH) $(OPTIMIZATION) -Wl,-Map,$(notdir $*.map) \
 			-Wl,--gc-sections -Wl,--build-id=sha1
 
-STORAGE_LIBS := $(STORAGE_BUILD)/_deps/libsmb2-build/lib/libsmb2.a
+STORAGE_LIBS := $(STORAGE_BUILD)/_deps/libsmb2-build/lib/libsmb2.a \
+				$(STORAGE_BUILD)/_deps/libusbhsfs-build/liblibusbhsfs.a \
+				$(PORTLIBS)/lib/libntfs-3g.a
 ifeq ($(SWITCH2),1)
 # (nx2_platform.h)
 LDFLAGS += -Wl,--wrap=hidInitializeKeyboard -Wl,--wrap=hidInitializeMouse \
-			-Wl,--wrap=hidInitializeTouchScreen -Wl,--wrap=__syscall_thread_create \
-			-Wl,--wrap=smGetServiceWrapper
-else
-STORAGE_LIBS += $(STORAGE_BUILD)/_deps/libusbhsfs-build/liblibusbhsfs.a \
-				$(PORTLIBS)/lib/libntfs-3g.a
+			-Wl,--wrap=hidInitializeTouchScreen -Wl,--wrap=__syscall_thread_create
 endif
 
 # nx supplies audren, HID, applet, and filesystem services. DraStic's OpenSL ES

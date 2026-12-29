@@ -839,9 +839,8 @@ void addTranslation(const char* key,const char* value)
 {
  std::string text=value;
 #ifdef __SWITCH2__
- // What has another name there, and no USB drives.
- static constexpr const char* NAMES[][2]={{"Deko3D","Drako3D"},{".dfx.nxdk",".dfx.nxdk2"},{"DrasticDS.nro","DrasticDS-NX2.nro"},
-  {", USB-",""},{", USB",""},{"、USB",""}};
+ // What has another name there.
+ static constexpr const char* NAMES[][2]={{"Deko3D","Drako3D"},{".dfx.nxdk",".dfx.nxdk2"},{"DrasticDS.nro","DrasticDS-NX2.nro"}};
  for(const auto& [from,to]:NAMES)
   for(size_t at=0;(at=text.find(from,at))!=std::string::npos;at+=std::char_traits<char>::length(to))
    text.replace(at,std::char_traits<char>::length(from),to);

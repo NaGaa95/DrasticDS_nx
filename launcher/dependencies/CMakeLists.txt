@@ -20,8 +20,11 @@ FetchContent_MakeAvailable(libsmb2)
 target_compile_options(smb2 PRIVATE -UNEED_READV -UNEED_WRITEV)
 target_compile_definitions(smb2 PRIVATE AES128_ECB_encrypt=smb2_AES128_ECB_encrypt)
 
-# The Switch 2 has no USB drives (source/nx2/usbhsfs.h).
+# The Switch 2 has another version of usb:hs.
 if(NINTENDO_SWITCH2)
+  set(USBHS2_GUARD_FILE "sdmc:/switch/drastic/.usb_init")
+  include("${CMAKE_CURRENT_SOURCE_DIR}/libusbhsfs/switch2/UsbHsFs.cmake")
+  usbhsfs_switch2_fetch()
   return()
 endif()
 

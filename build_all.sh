@@ -257,8 +257,6 @@ cmake --build "$DEPS_BUILD" --parallel "$JOBS"
 
 LIBSMB2_INCLUDE_DIR="${LIBSMB2_SOURCE:-$DEPS_BUILD/_deps/libsmb2-src}/include"
 LIBUSBHSFS_INCLUDE_DIR="${LIBUSBHSFS_SOURCE:-$DEPS_BUILD/_deps/libusbhsfs-src}/include"
-# (no USB drives on the Switch 2)
-if [[ "$DEKO3D" == Drako3D ]]; then LIBUSBHSFS_INCLUDE_DIR="$APP/source/nx2"; fi
 [[ -f "$LIBSMB2_INCLUDE_DIR/smb2/libsmb2.h" ]] || {
   echo "Missing libsmb2 headers: $LIBSMB2_INCLUDE_DIR" >&2
   exit 1

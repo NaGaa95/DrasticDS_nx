@@ -3921,7 +3921,7 @@ static std::string runFileBrowser(const std::string &start,BrowserMode mode) {
         else if(input.kind==RowInput::Button&&input.value==BTN_Y&&mode==BrowserMode::Manage&&!current.empty()&&!g_fileClipboard.path.empty()){
           executePaste(current); rebuild=true;
         }
-        else if(input.kind==RowInput::Button&&input.value==SDL_CONTROLLER_BUTTON_START&&mode==BrowserMode::Manage){
+        else if(SwitchStorage::CanEjectUsb&&input.kind==RowInput::Button&&input.value==SDL_CONTROLLER_BUTTON_START&&mode==BrowserMode::Manage){
           const std::string target=current.empty()?items[sel].path:current;
           const std::string usbId=usbIdForPath(target);
           if(!usbId.empty()&&confirmBox(tr("Safely eject USB drive?"),{target,tr("Close any game or transfer using this drive first.")})){
@@ -3952,7 +3952,7 @@ static std::string runFileBrowser(const std::string &start,BrowserMode mode) {
       if(const char *confirm=browserConfirmHint(selected,mode)) hints.push_back({"A",confirm});
       if(browserActionsAvailable(selected,mode)) hints.push_back({"X",mode==BrowserMode::Manage?"Actions":"Pin"});
       if(mode==BrowserMode::Manage&&!current.empty()&&!g_fileClipboard.path.empty()) hints.push_back({"Y","Paste"});
-      if(mode==BrowserMode::Manage&&isUsbStoragePath(current.empty()?selected.path:current)) hints.push_back({"+","Eject USB"});
+      if(SwitchStorage::CanEjectUsb&&mode==BrowserMode::Manage&&isUsbStoragePath(current.empty()?selected.path:current)) hints.push_back({"+","Eject USB"});
       hints.push_back({"B","Back"});
       drawPageHints(hints);
       presentUi(); waitForNextUiFrame();
@@ -5788,11 +5788,7 @@ static void libraryStorageScreen() {
     if(index==FOLDERS){
       const size_t folders=loadGameSources().size();
       item.value=std::to_string(folders)+" "+tr(folders==1?"folder":"folders");
-#ifdef __SWITCH2__
-    } else if(index==FILES) item.value="SD / SMB";
-#else
     } else if(index==FILES) item.value="SD / USB / SMB";
-#endif
     else if(index==SHARES){
       const auto shares=loadSmbSharesFromStore();
       const auto mounted=std::count_if(shares.begin(),shares.end(),[](const auto &share){ return SwitchStorage::IsSmbMounted(share.id); });
