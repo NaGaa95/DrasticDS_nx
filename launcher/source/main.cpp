@@ -8013,7 +8013,7 @@ libraryLoop:
     }
     sel=std::clamp(sel,0,std::max(0,(int)g_visibleGames.size()-1));
     renderGrid(sel);
-    waitForNextUiFrame(true,g_libraryScan?SDL_GetTicks()+16:usbRefreshAt);
+    waitForNextUiFrame(true,g_libraryScan||!pendingMountedSources.empty()?SDL_GetTicks()+16:usbRefreshAt);
   }
 
   if(userExit&&g_ren){
