@@ -15,7 +15,6 @@
 #include "../drastic_jit.h"
 #include "../error.h"
 #include "../libc_shim.h"
-#include "../util.h"
 
 #define PAGE 0x1000u
 #define PROT_EXEC 4
@@ -64,7 +63,7 @@ static uintptr_t find_place(uintptr_t like, size_t size) {
 }
 
 bool core_memory_reserve(so_module *module) {
-  g_writable = memalign(LARGE_PAGE, DRASTIC_JIT_OFFSET + DRASTIC_JIT_SIZE);
+  g_writable = memalign(PAGE, DRASTIC_JIT_OFFSET + DRASTIC_JIT_SIZE);
   if (!g_writable) return false;
   virtmemLock();
   module->load_virtbase = (void *)find_place((uintptr_t)g_writable, module->load_size);
@@ -225,7 +224,7 @@ int ASharedMemory_create_fake(const char *name, size_t size) {
   for (unsigned i = 0; i < sizeof(g_regions) / sizeof(*g_regions); i++) {
     Region *region = &g_regions[i];
     if (region->data) continue;
-    region->data = memalign(size >= LARGE_PAGE ? LARGE_PAGE : PAGE, size);
+    region->data = memalign(PAGE, size);
     if (!region->data) break;
     memset(region->data, 0, size);
     region->size = size;
@@ -260,7 +259,7 @@ int ashmem_ioctl(int fd, unsigned long request, int *result) {
 static void *map_window(Region *region, size_t size) {
   if (region->window) return MAP_FAILED;
   if (size == VIDEO_PAGES * VIDEO_PAGE) {
-    region->window = memalign(LARGE_PAGE, size);
+    region->window = memalign(PAGE, size);
     if (!region->window) return MAP_FAILED;
     memset(region->window, 0, size);
     memset(g_video_offset, 0, sizeof(g_video_offset));

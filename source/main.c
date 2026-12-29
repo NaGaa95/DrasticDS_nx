@@ -74,7 +74,7 @@ static int configure_core_jit(so_module *mod) {
 #ifdef __SWITCH2__
 static void reserve_core_memory(void) {
   heap_so_limit = (size_t)SO_REGION_MB * 1024 * 1024;
-  heap_so_base = memalign(LARGE_PAGE, heap_so_limit);
+  heap_so_base = memalign(0x1000, heap_so_limit);
   if (!heap_so_base)
     fatal_error("Not enough memory.\n\n"
                 "Launch hbmenu over an installed game.");
