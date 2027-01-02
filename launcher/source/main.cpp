@@ -5287,6 +5287,26 @@ static const Opt *findHotkeyConflict(const Opt &option,
   return nullptr;
 }
 
+// The game doesn't get a button that is a hotkey by itself, so only one of them can have it.
+static void assignButton(const Opt &option,const std::string &button) {
+  const bool hotkey=option.type==OT_HOTKEY;
+  std::vector<const Opt*> others;
+  std::vector<std::string> lines{button,tr("This button is already used by:")};
+  for(const Screen &screen:g_screens) for(int index=0;index<screen.n;index++) {
+    const Opt &other=screen.opts[index];
+    if(hotkey ? other.type!=OT_CHOICE||other.ch!=C_btn : other.type!=OT_HOTKEY) continue;
+    if(!optEnabled(other)||strcasecmp(iniGet(other.key,other.def),button.c_str())) continue;
+    others.push_back(&other);
+    lines.push_back(tr(other.label));
+  }
+  if(!others.empty()) {
+    lines.push_back(tr("Remove it there and use it here?"));
+    if(!confirmBox(tr("Button already assigned"),lines)) return;
+    for(const Opt *other:others) iniSet(other->key,"None");
+  }
+  iniSet(option.key,button.c_str());
+}
+
 static bool resetOption(const Opt &option){
   if(!canResetOption(option))return false;
   if(g_active==&g_game){
@@ -5386,12 +5406,12 @@ static void runSettings(int scr, SDL_GameController *pad, const char *ctx) {
             if(const Opt *conflict=findHotkeyConflict(o,combo))
               modalMessage(tr("Hotkey already assigned"),
                            {combo,tr("This combination is already used by:"),tr(conflict->label)});
-            else iniSet(o.key,combo.c_str());
+            else assignButton(o,combo);
           }
         }
         else if(S.binds && o.type==OT_CHOICE && o.ch==C_btn){
           const char *tok=captureButton();
-          if(tok&&*tok) iniSet(o.key,tok);
+          if(tok&&*tok) assignButton(o,tok);
         }
         else { optActivate(o,list.RowRect(sel)); rebuildVisible(); if(sel>=S.n) sel=std::max(0,S.n-1); }
         if(railLeaving()) return;
