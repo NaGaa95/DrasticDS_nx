@@ -149,6 +149,14 @@ static DrasticStylusMode read_stylus_mode(void) {
   return DRASTIC_STYLUS_STICK;
 }
 
+static DrasticStickCursor read_stick_cursor(void) {
+  const char *direction =
+      prefs_get_string("Wrapper/StickCursorDirection", "auto");
+  if (!strcmp(direction, "game")) return DRASTIC_STICK_CURSOR_GAME;
+  if (!strcmp(direction, "screen")) return DRASTIC_STICK_CURSOR_SCREEN;
+  return DRASTIC_STICK_CURSOR_AUTO;
+}
+
 const char *drastic_config_filter_name(DrasticVideoFilter filter) {
   static const char *names[DRASTIC_FILTER_COUNT] = {
     "nearest", "linear", "quilez", "scanline", "scale2x", "hq2x", "fxaa",
@@ -223,6 +231,7 @@ void drastic_config_load(DrasticRuntimeConfig *config) {
   config->achievement_leaderboards = prefs_get_bool("Achievements/Leaderboards", false);
   config->achievement_encore = prefs_get_bool("Achievements/Encore", false);
   config->stylus_mode = read_stylus_mode();
+  config->stick_cursor = read_stick_cursor();
   config->mouse_stylus = prefs_get_bool("Wrapper/MouseStylus", true);
   config->motion_stylus_sensitivity = clamp_int(
       prefs_get_int("Wrapper/MotionStylusSensitivity", 10), 1, 20);

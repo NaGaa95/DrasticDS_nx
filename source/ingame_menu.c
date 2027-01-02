@@ -1205,6 +1205,7 @@ enum AudioInputMenuItem {
   AUDIO_VIBRATION,
   AUDIO_MOTION,
   AUDIO_STYLUS,
+  AUDIO_STICK_CURSOR,
   AUDIO_MOUSE,
   AUDIO_BACK,
   AUDIO_ITEM_COUNT,
@@ -1214,6 +1215,14 @@ static const char *stylus_mode_label(DrasticStylusMode mode) {
   static const char *labels[] = {"Off", "Right stick", "Motion controls"};
   return (unsigned)mode < sizeof(labels) / sizeof(*labels)
       ? labels[mode] : labels[0];
+}
+
+static const char *stick_cursor_label(DrasticStickCursor direction) {
+  static const char *labels[] = {
+    "Automatic", "Follow the game", "Follow the screen"
+  };
+  return (unsigned)direction < sizeof(labels) / sizeof(*labels)
+      ? labels[direction] : labels[0];
 }
 
 static const char *microphone_source_label(const DrasticIngameMenu *menu) {
@@ -1248,6 +1257,11 @@ static void render_audio_input(DrasticIngameMenu *menu) {
                       .on = config->motion},
     [AUDIO_STYLUS] = {.label = "Virtual stylus", .type = ROW_ADJUST,
                       .value = stylus_mode_label(config->stylus_mode)},
+    [AUDIO_STICK_CURSOR] = {.label = "Stick cursor direction",
+                            .type = ROW_ADJUST,
+                            .value = stick_cursor_label(config->stick_cursor),
+                            .unavailable = config->stylus_mode !=
+                                           DRASTIC_STYLUS_STICK},
 #ifdef __SWITCH2__
     [AUDIO_MOUSE] = {.label = "Joy-Con mouse stylus", .type = ROW_TOGGLE,
 #else
@@ -2443,6 +2457,16 @@ static void update_audio_input(DrasticIngameMenu *menu, u64 pressed) {
                       ? "motion" : "stick");
       if (menu->config->stylus_mode == DRASTIC_STYLUS_MOTION)
         set_status(menu, "Motion stylus will center on the current controller angle");
+      break;
+    case AUDIO_STICK_CURSOR:
+      if (menu->config->stylus_mode != DRASTIC_STYLUS_STICK) return;
+      menu->config->stick_cursor = (DrasticStickCursor)(
+          ((int)menu->config->stick_cursor + direction + 3) % 3);
+      save_string("Wrapper/StickCursorDirection",
+                  menu->config->stick_cursor == DRASTIC_STICK_CURSOR_GAME
+                      ? "game" :
+                  menu->config->stick_cursor == DRASTIC_STICK_CURSOR_SCREEN
+                      ? "screen" : "auto");
       break;
     case AUDIO_MOUSE:
       menu->config->mouse_stylus ^= 1;

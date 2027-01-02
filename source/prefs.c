@@ -115,6 +115,7 @@ static void seed_defaults(void) {
   seed("Wrapper/MouseStylus", "true");
   seed("Wrapper/AnalogTouchButton", "StickR");
   seed("Wrapper/AnalogStylusSpeed", "8");
+  seed("Wrapper/StickCursorDirection", "auto");
   seed("Wrapper/MotionStylusSensitivity", "10");
   seed("Wrapper/HotkeyMotionStylusRecenter", "L+R+StickR");
   seed("Wrapper/HotkeyFastForward", "ZR");

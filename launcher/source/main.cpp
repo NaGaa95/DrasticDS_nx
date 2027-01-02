@@ -642,6 +642,9 @@ static const Choice C_hotkeyMode[] = { {"Hold","hold"}, {"Toggle","toggle"} };
 static const Choice C_stylusMode[] = { {"Off","off"},
                                        {"Right stick","stick"},
                                        {"Motion controls","motion"} };
+static const Choice C_stickCursor[] = { {"Automatic","auto"},
+                                        {"Follow the game","game"},
+                                        {"Follow the screen","screen"} };
 static const Choice C_gridColumns[] = { {"3","3"}, {"4","4"}, {"5","5"}, {"6","6"}, {"7","7"}, {"8","8"} };
 static const Choice C_gridRows[] = { {"1","1"}, {"2","2"}, {"3","3"} };
 static const Choice C_startPage[] = { {"Recent","recent"}, {"All games","all"}, {"Favorites","favorites"} };
@@ -749,6 +752,7 @@ static const Opt S_controller[] = {
   O_CHOICE("Virtual stylus",      "Wrapper/StylusMode", C_stylusMode, "stick"),
   O_CHOICEG("Stylus touch button","Wrapper/AnalogTouchButton", C_btn, "StickR", "Wrapper/StylusMode", "off"),
   O_RANGEG("Stick cursor speed",  "Wrapper/AnalogStylusSpeed", 1, 20, 1, "8", "Wrapper/StylusMode", "=stick"),
+  O_CHOICEG("Stick cursor direction", "Wrapper/StickCursorDirection", C_stickCursor, "auto", "Wrapper/StylusMode", "=stick"),
   O_RANGEG("Motion sensitivity",  "Wrapper/MotionStylusSensitivity", 1, 20, 1, "10", "Wrapper/StylusMode", "=motion"),
   O_HOTKEYG("Recenter motion stylus", "Wrapper/HotkeyMotionStylusRecenter", "L+R+StickR", "Wrapper/StylusMode", "=motion"),
 #ifdef __SWITCH2__
@@ -958,6 +962,8 @@ static const SettingHelpEntry SETTING_HELP[] = {
    "Chooses the controller button that presses the virtual stylus at its current stick or motion-controlled cursor position."},
   {"Wrapper/AnalogStylusSpeed", "Touch input",
    "Controls how quickly the right-stick stylus cursor moves across the DS touch screen."},
+  {"Wrapper/StickCursorDirection", "Touch input",
+   "Chooses which way the right stick moves the stylus when the picture is rotated. Follow the game if the controls are upright but the console or TV is turned, as in a vertical grip. Follow the screen if the Joy-Cons are attached to a console that you hold sideways, or if the TV isn't turned. Automatic follows the game in handheld mode and the screen when docked."},
   {"Wrapper/MotionStylusSensitivity", "Touch input",
    "Controls how far the motion stylus travels for a given controller tilt. Recenter after changing how you hold the Switch, Joy-Con, or Pro Controller."},
   {"Wrapper/HotkeyMotionStylusRecenter", "Touch input",

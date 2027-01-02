@@ -47,6 +47,13 @@ typedef enum {
   DRASTIC_STYLUS_MOTION,
 } DrasticStylusMode;
 
+/* What the right stick's directions belong to when the picture is rotated. */
+typedef enum {
+  DRASTIC_STICK_CURSOR_AUTO,
+  DRASTIC_STICK_CURSOR_GAME,
+  DRASTIC_STICK_CURSOR_SCREEN,
+} DrasticStickCursor;
+
 typedef struct {
   float x;
   float y;
@@ -89,6 +96,7 @@ typedef struct {
   int achievement_leaderboards;
   int achievement_encore;
   DrasticStylusMode stylus_mode;
+  DrasticStickCursor stick_cursor;
   int mouse_stylus;
   int motion_stylus_sensitivity;
   int stylus_x;

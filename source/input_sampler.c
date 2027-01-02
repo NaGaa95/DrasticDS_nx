@@ -28,6 +28,7 @@
 typedef struct {
   int gameplay_enabled;
   DrasticStylusMode stylus_mode;
+  DrasticStickCursor stick_cursor;
   int mouse_stylus;
   int motion_stylus_sensitivity;
   int rotation;
@@ -83,25 +84,22 @@ static float normalized_axis(int value) {
 }
 
 static void analog_stylus_delta_to_source(
-    int rotation, u32 style_set, float controller_x, float controller_y,
-    float *source_x, float *source_y) {
-  if (appletGetOperationMode() != AppletOperationMode_Console ||
-      (style_set & HidNpadStyleTag_NpadHandheld)) {
-    /* In a vertical portable grip, the screen and controls rotate together.
+    const InputRuntime *runtime, u32 style_set, float controller_x,
+    float controller_y, float *source_x, float *source_y) {
+  DrasticStickCursor direction = runtime->stick_cursor;
+  if (direction == DRASTIC_STICK_CURSOR_AUTO) {
+    /* In a vertical portable grip, the controls are upright like the game.
      * Some grips expose their Joy-Cons as a wireless pair rather than the
-     * Handheld style, so operation mode is the reliable primary signal.  The
-     * renderer's source-to-display transform already turns these controller-
-     * relative axes into the expected physical direction; applying the
-     * inverse rotation here would rotate them a second time. */
-    *source_x = controller_x;
-    *source_y = controller_y;
-    return;
+     * Handheld style, so operation mode is the reliable primary signal.  On a
+     * TV, the controls are upright like the screen. */
+    direction = appletGetOperationMode() != AppletOperationMode_Console ||
+                        (style_set & HidNpadStyleTag_NpadHandheld)
+                    ? DRASTIC_STICK_CURSOR_GAME
+                    : DRASTIC_STICK_CURSOR_SCREEN;
   }
-
-  /* External controllers remain upright when the displayed game is rotated,
-   * so keep their cursor movement relative to the visible screen. */
   drastic_rotation_display_delta_to_source(
-      rotation, controller_x, controller_y, source_x, source_y);
+      direction == DRASTIC_STICK_CURSOR_SCREEN ? runtime->rotation : 0,
+      controller_x, controller_y, source_x, source_y);
 }
 
 static void initialize_motion_sensors(DrasticInputSampler *sampler) {
@@ -454,8 +452,7 @@ static void *input_thread_main(void *opaque) {
       const float display_y = -normalized_axis(right.y);
       float source_x, source_y;
       analog_stylus_delta_to_source(
-          runtime.rotation, style_set, display_x, display_y,
-          &source_x, &source_y);
+          &runtime, style_set, display_x, display_y, &source_x, &source_y);
       sampler->stylus_x += source_x * sampler->config.stylus_speed *
                            frame_scale;
       sampler->stylus_y += source_y * sampler->config.stylus_speed *
@@ -638,6 +635,7 @@ void drastic_input_sampler_update_runtime(
   InputRuntime runtime = {
     .gameplay_enabled = gameplay_enabled,
     .stylus_mode = config->stylus_mode,
+    .stick_cursor = config->stick_cursor,
     .mouse_stylus = config->mouse_stylus,
     .motion_stylus_sensitivity = config->motion_stylus_sensitivity,
     .rotation = config->rotation,
